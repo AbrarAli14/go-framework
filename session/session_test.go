@@ -2,6 +2,10 @@ package session_test
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -194,8 +198,14 @@ func TestStoresExpireIdleSessions(t *testing.T) {
 				case <-done:
 					return
 				default:
-					store.Write(ctx, id, []byte("{}"), session.Write{})
-					store.Destroy(ctx, id)
+					if err := store.Write(ctx, id, []byte("{}"), session.Write{}); err != nil {
+						t.Errorf("Write during Read = %v", err)
+						return
+					}
+					if err := store.Destroy(ctx, id); err != nil {
+						t.Errorf("Destroy during Read = %v", err)
+						return
+					}
 				}
 			}
 		})
@@ -304,5 +314,63 @@ func TestFlashInputScrubsNestedPasswordFieldsWithoutMutatingCaller(t *testing.T)
 	}
 	if nestedSlice[0].(map[string]any)["password"] != "p1" {
 		t.Errorf("caller's nestedSlice[0][password] was mutated")
+	}
+}
+
+func TestFileStoreCollectGarbageWithConcurrentAccess(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store := session.NewFileStore(dir, time.Hour)
+
+	expiredID, activeID := session.NewID(), session.NewID()
+	if err := store.Write(ctx, expiredID, []byte(`{"expired":true}`), session.Write{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(ctx, activeID, []byte(`{"active":true}`), session.Write{}); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, expiredID), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if _, err := store.Read(ctx, activeID); err != nil {
+					t.Errorf("Read(active) during CollectGarbage = %v", err)
+					return
+				}
+				if _, err := store.Read(ctx, expiredID); err != nil {
+					t.Errorf("Read(expired) during CollectGarbage = %v", err)
+					return
+				}
+			}
+		}
+	})
+	func() {
+		defer wg.Wait()
+		defer close(done)
+
+		for range 100 {
+			if err := store.Write(ctx, activeID, []byte(`{"kept":true}`), session.Write{Existing: true}); err != nil {
+				t.Fatalf("Write(active) during CollectGarbage = %v", err)
+			}
+			if err := store.CollectGarbage(ctx); err != nil {
+				t.Fatalf("CollectGarbage = %v", err)
+			}
+		}
+	}()
+
+	if _, err := os.Stat(filepath.Join(dir, expiredID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expired session file stat err = %v, want fs.ErrNotExist", err)
+	}
+	if payload, err := store.Read(ctx, activeID); err != nil || string(payload) != `{"kept":true}` {
+		t.Errorf("active session Read = %q, %v, want {\"kept\":true}, nil", payload, err)
 	}
 }

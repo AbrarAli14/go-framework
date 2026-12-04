@@ -145,9 +145,11 @@ type FileStore struct {
 	dir      string
 	lifetime time.Duration
 
-	// mu holds a write's check that the session is stored together with
-	// its rename, so a Destroy can't land between them.
-	mu sync.Mutex
+	// mu coordinates readers with writers and deleters: writes and removals hold
+	// the write lock so Windows does not reject concurrent opens/renames/removals
+	// with sharing violations, while Write keeps its existence check atomic with
+	// the rename.
+	mu sync.RWMutex
 }
 
 // NewFileStore returns a [FileStore] that writes session files in dir,
@@ -165,8 +167,9 @@ func (f *FileStore) Read(ctx context.Context, id string) ([]byte, error) {
 		return nil, nil
 	}
 
-	// An open file stays readable when another request destroys the
-	// session, so the expiry check and the read see the same file.
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -262,10 +265,23 @@ func (f *FileStore) CollectGarbage(ctx context.Context) error {
 		if err != nil || !ValidID(entry.Name()) || scope.Now(ctx).Sub(info.ModTime()) <= f.lifetime {
 			continue
 		}
-		os.Remove(filepath.Join(f.dir, entry.Name()))
+		f.removeIfExpired(ctx, filepath.Join(f.dir, entry.Name()))
 	}
 
 	return nil
+}
+
+func (f *FileStore) removeIfExpired(ctx context.Context, path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// Re-check under the lock so a concurrently renewed session isn't removed
+	// and Windows readers don't hit sharing violations during os.Remove.
+	info, err := os.Stat(path)
+	if err != nil || scope.Now(ctx).Sub(info.ModTime()) <= f.lifetime {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 // An ID becomes a file name, so only IDs this package makes are accepted.
