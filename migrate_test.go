@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -307,6 +306,7 @@ func TestMakeMigrationWritesTheFileAndListsIt(t *testing.T) {
 }
 
 func TestCtrlCStopsAPromptThatNobodyAnswers(t *testing.T) {
+	sendSignal := requireProcessSignals(t)
 	dir := t.TempDir()
 	app := migratingApp(t, dir, "sqlite:"+filepath.Join(dir, "database.sqlite"), config.Production, commandMigrations)
 
@@ -330,9 +330,7 @@ func TestCtrlCStopsAPromptThatNobodyAnswers(t *testing.T) {
 		printed = append(printed, chunk[:n]...)
 	}
 	go io.Copy(io.Discard, read)
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
+	sendSignal(os.Interrupt)
 
 	select {
 	case err := <-done:

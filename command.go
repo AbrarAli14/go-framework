@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.laravel.com/config"
@@ -106,7 +105,7 @@ func (a *App) listen(ctx context.Context, command Command, c *console.Console) (
 	if trapping, ok := command.(interface{ Signals() []os.Signal }); ok {
 		trapped = trapping.Signals()
 	}
-	stopping := slices.DeleteFunc([]os.Signal{os.Interrupt, syscall.SIGTERM}, func(s os.Signal) bool {
+	stopping := slices.DeleteFunc(console.ShutdownSignals(), func(s os.Signal) bool {
 		return slices.Contains(trapped, s)
 	})
 

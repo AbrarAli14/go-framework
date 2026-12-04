@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"syscall"
 	"time"
 
 	"golang.org/x/net/netutil"
@@ -67,7 +66,7 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 		listener = netutil.LimitListener(listener, maxConns)
 	}
 
-	ctx, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, release := signal.NotifyContext(ctx, console.ShutdownSignals()...)
 	defer release()
 
 	host := Host{Kind: HostServer}

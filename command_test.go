@@ -795,6 +795,7 @@ func TestACommandsContextEndsWhenTheProcessIsToldToStop(t *testing.T) {
 		{"finishing its work", func(context.Context) error { return nil }, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			sendSignal := requireProcessSignals(t)
 			started := make(chan struct{})
 			app, err := packagedApp(t, &testCommand{
 				name: "posts:prune",
@@ -815,9 +816,7 @@ func TestACommandsContextEndsWhenTheProcessIsToldToStop(t *testing.T) {
 				done <- err
 			}()
 			<-started
-			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-				t.Fatal(err)
-			}
+			sendSignal(os.Interrupt)
 
 			select {
 			case err := <-done:
@@ -1307,6 +1306,7 @@ func (p *pruneCommand) Run(ctx context.Context, c *console.Console) error {
 func TestATrappedSignalReachesTheCommandInPlaceOfEndingItsContext(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			sendSignal := requireProcessSignals(t)
 			pages := make(chan struct{})
 			app, err := packagedApp(t, &pruneCommand{pages: pages})
 			if err != nil {
@@ -1323,9 +1323,7 @@ func TestATrappedSignalReachesTheCommandInPlaceOfEndingItsContext(t *testing.T) 
 				done <- ran{stderr, err}
 			}()
 			<-pages
-			if err := syscall.Kill(os.Getpid(), sig); err != nil {
-				t.Fatal(err)
-			}
+			sendSignal(sig)
 			go func() {
 				for range pages {
 				}
