@@ -177,12 +177,16 @@ func TestAReportedErrorsLogLineHasTheLineThatFailed(t *testing.T) {
 		{"reported on the side", ""},
 	} {
 		i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `msg="`+want.message) })
+		// slog.TextHandler quotes values that contain spaces.
+		hasLocation := want.location != "" && i >= 0 &&
+			(strings.Contains(lines[i], "location="+want.location) ||
+				strings.Contains(lines[i], fmt.Sprintf("location=%q", want.location)))
 		switch {
 		case i < 0:
 			t.Errorf("%q wasn't logged:\n%s", want.message, logs)
 		case want.location == "" && strings.Contains(lines[i], "location="):
 			t.Errorf("%q, which no Fail returned, has a location: %s", want.message, lines[i])
-		case want.location != "" && !strings.Contains(lines[i], "location="+want.location):
+		case want.location != "" && !hasLocation:
 			t.Errorf("%q was logged as %s, want location=%s", want.message, lines[i], want.location)
 		}
 	}

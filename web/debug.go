@@ -172,8 +172,15 @@ func inApplication(base, file string) bool {
 	if rel == file || strings.HasPrefix(rel, "vendor"+string(filepath.Separator)) {
 		return false
 	}
+	if strings.HasSuffix(file, "_test.go") {
+		return true
+	}
 
-	return !strings.HasPrefix(file, frameworkDir+string(filepath.Separator)) || strings.HasSuffix(file, "_test.go")
+	// runtime.CallersFrames always reports forward slashes while frameworkDir uses
+	// OS separators; filepath.Rel normalizes both.
+	inFramework, err := filepath.Rel(frameworkDir, file)
+
+	return err != nil || !filepath.IsLocal(inFramework)
 }
 
 // frameworkDir is the framework's source directory, the parent of this
