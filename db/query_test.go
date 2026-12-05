@@ -1689,26 +1689,25 @@ func TestTruncateRefusesQueriesThatChooseRows(t *testing.T) {
 		posts := db.Table("dbtest_posts").On(conn)
 
 		cases := []struct {
-			name   string
-			query  *db.Query
-			clause string
+			name  string
+			query *db.Query
 		}{
-			{"where", posts.Where("title", "=", "Hello"), "filters"},
-			{"or where", posts.OrWhere("title", "=", "Hello"), "filters"},
-			{"scope", posts.Scope(func(q *db.Query) *db.Query { return q.WhereEq("title", "Hello") }), "filters"},
-			{"join", posts.Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id"), "joins"},
-			{"group by", posts.GroupBy("user_id"), "groups"},
-			{"having", posts.HavingRaw("count(*) > ?", 1), "a having clause"},
-			{"order by", posts.OrderBy("id"), "an order"},
-			{"limit", posts.Limit(1), "a limit"},
-			{"zero limit", posts.Limit(0), "a limit"},
-			{"limit per", posts.LimitPer("user_id"), "a limit"},
-			{"offset", posts.Offset(1), "an offset"},
-			{"union", posts.Union(db.Table("dbtest_posts").On(conn)), "unions"},
+			{"where", posts.Where("title", "=", "Hello")},
+			{"or where", posts.OrWhere("title", "=", "Hello")},
+			{"scope", posts.Scope(func(q *db.Query) *db.Query { return q.WhereEq("title", "Hello") })},
+			{"join", posts.Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id")},
+			{"group by", posts.GroupBy("user_id")},
+			{"having", posts.HavingRaw("count(*) > ?", 1)},
+			{"order by", posts.OrderBy("id")},
+			{"limit", posts.Limit(1)},
+			{"zero limit", posts.Limit(0)},
+			{"limit per", posts.LimitPer("user_id")},
+			{"offset", posts.Offset(1)},
+			{"union", posts.Union(db.Table("dbtest_posts").On(conn))},
 		}
 		for _, c := range cases {
 			err := c.query.Truncate(ctx)
-			want := "db: Truncate deletes every row, so it can't have " + c.clause + ": use Delete to remove matching rows"
+			want := "db: Truncate empties the whole table, so it can't have filters, joins, groups, an order, a limit, or unions: use Delete to remove matching rows"
 			if err == nil || err.Error() != want {
 				t.Errorf("%s: Truncate = %v, want %q", c.name, err, want)
 			}
@@ -1723,7 +1722,7 @@ func TestTruncateRefusesQueriesThatChooseRows(t *testing.T) {
 		if err := db.TableSub(posts, "posts_sub").On(conn).Where("id", "=", 1).Truncate(ctx); err == nil || !strings.Contains(err.Error(), "reads the subquery") {
 			t.Errorf("TableSub Truncate = %v, want subquery error", err)
 		}
-		if err := posts.Where("title", "bogus", "Hello").Truncate(ctx); err == nil || strings.Contains(err.Error(), "Truncate deletes every row") {
+		if err := posts.Where("title", "bogus", "Hello").Truncate(ctx); err == nil || strings.Contains(err.Error(), "Truncate empties the whole table") {
 			t.Errorf("invalid operator Truncate = %v, want operator error", err)
 		}
 
