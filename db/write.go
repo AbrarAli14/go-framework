@@ -458,13 +458,17 @@ func (q *Query) Delete(ctx context.Context) (int64, error) {
 
 // Truncate deletes every row in the table and resets its auto-increment
 // sequence.
+//
+// Truncate always empties the whole table, so it returns an error if the query
+// has filters, joins, groups, a having clause, an order, a limit, an offset, or
+// unions. Use [Query.Delete] to remove only matching rows.
 func (q *Query) Truncate(ctx context.Context) error {
 	conn := q.conn(ctx)
-	err := q.writable()
-	if err != nil {
+	if err := q.wholeTableWritable(); err != nil {
 		return err
 	}
 	table := q.tableName()
+	var err error
 	switch conn.dialect {
 	case Postgres:
 		_, err = conn.ExecContext(ctx, "truncate table "+conn.quote(table)+" restart identity")
@@ -521,6 +525,33 @@ func (q *Query) writable() error {
 	}
 	if q.from != nil {
 		return fmt.Errorf("db: the query reads the subquery %s, so it can't insert, update, or delete rows", q.table)
+	}
+
+	return nil
+}
+
+// wholeTableWritable returns why the query cannot truncate an entire table, or
+// nil.
+func (q *Query) wholeTableWritable() error {
+	if err := q.writable(); err != nil {
+		return err
+	}
+	for _, restriction := range []struct {
+		used   bool
+		clause string
+	}{
+		{len(q.wheres) > 0, "filters"},
+		{len(q.joins) > 0, "joins"},
+		{len(q.groups) > 0, "groups"},
+		{len(q.havings) > 0, "a having clause"},
+		{len(q.orders) > 0, "an order"},
+		{q.hasLimit || q.limitPer != "", "a limit"},
+		{q.offset > 0, "an offset"},
+		{len(q.unions) > 0, "unions"},
+	} {
+		if restriction.used {
+			return fmt.Errorf("db: Truncate deletes every row, so it can't have %s: use Delete to remove matching rows", restriction.clause)
+		}
 	}
 
 	return nil

@@ -937,6 +937,8 @@ _, err := db.Table("users").WhereLt("votes", 10).Delete(ctx)
 err = db.Table("sessions").Truncate(ctx)
 ```
 
+`Truncate` always empties the whole table, so calling it on a query with filters, joins, groups, a having clause, an order, a limit, an offset, or unions returns an error instead of running. Use `Delete` to remove only the rows a query matches.
+
 On PostgreSQL and MySQL, `Truncate` fails on a table that another table's foreign key refers to, so empty such a table with `Delete` instead.
 
 <a name="connections-and-transactions"></a>

@@ -1682,3 +1682,56 @@ func TestSQLiteLockedAggregateSkipsDerivedTable(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateRefusesQueriesThatChooseRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+
+		cases := []struct {
+			name   string
+			query  *db.Query
+			clause string
+		}{
+			{"where", posts.Where("title", "=", "Hello"), "filters"},
+			{"or where", posts.OrWhere("title", "=", "Hello"), "filters"},
+			{"scope", posts.Scope(func(q *db.Query) *db.Query { return q.WhereEq("title", "Hello") }), "filters"},
+			{"join", posts.Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id"), "joins"},
+			{"group by", posts.GroupBy("user_id"), "groups"},
+			{"having", posts.HavingRaw("count(*) > ?", 1), "a having clause"},
+			{"order by", posts.OrderBy("id"), "an order"},
+			{"limit", posts.Limit(1), "a limit"},
+			{"zero limit", posts.Limit(0), "a limit"},
+			{"limit per", posts.LimitPer("user_id"), "a limit"},
+			{"offset", posts.Offset(1), "an offset"},
+			{"union", posts.Union(db.Table("dbtest_posts").On(conn)), "unions"},
+		}
+		for _, c := range cases {
+			err := c.query.Truncate(ctx)
+			want := "db: Truncate deletes every row, so it can't have " + c.clause + ": use Delete to remove matching rows"
+			if err == nil || err.Error() != want {
+				t.Errorf("%s: Truncate = %v, want %q", c.name, err, want)
+			}
+
+			count, countErr := posts.Count(ctx)
+			if countErr != nil || count != 3 {
+				t.Fatalf("%s: after refused Truncate, row count = %d (%v), want 3", c.name, count, countErr)
+			}
+		}
+
+		// Subqueries remain read-only, and invalid clauses keep their own error.
+		if err := db.TableSub(posts, "posts_sub").On(conn).Where("id", "=", 1).Truncate(ctx); err == nil || !strings.Contains(err.Error(), "reads the subquery") {
+			t.Errorf("TableSub Truncate = %v, want subquery error", err)
+		}
+		if err := posts.Where("title", "bogus", "Hello").Truncate(ctx); err == nil || strings.Contains(err.Error(), "Truncate deletes every row") {
+			t.Errorf("invalid operator Truncate = %v, want operator error", err)
+		}
+
+		if err := posts.OrderBy("id").Reorder().Truncate(ctx); err != nil {
+			t.Fatalf("plain Truncate after Reorder failed: %v", err)
+		}
+		if count, err := posts.Count(ctx); err != nil || count != 0 {
+			t.Errorf("after Truncate, row count = %d (%v), want 0", count, err)
+		}
+	})
+}
