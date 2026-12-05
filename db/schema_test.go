@@ -2,6 +2,8 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"fmt"
 	"net/url"
 	"os"
@@ -931,6 +933,144 @@ func TestColumnIndexModifiersPlacementAndLargeTableOptions(t *testing.T) {
 		}
 		if has, err := schema.HasIndex(ctx, "dbtest_articles", "dbtest_articles_summary_fulltext"); err != nil || !has {
 			t.Errorf("the column's full-text index exists = %t (%v)", has, err)
+		}
+	})
+}
+
+type ddlDriver struct {
+	dialect    db.Dialect
+	statements *[]string
+}
+
+func (d ddlDriver) Schemes() []string        { return []string{"ddl"} }
+func (d ddlDriver) Failure(error) db.Failure { return 0 }
+func (d ddlDriver) Code(error) string        { return "" }
+func (d ddlDriver) Open(db.Config) (*sql.DB, db.Dialect, error) {
+	return sql.OpenDB(ddlConnector{statements: d.statements}), d.dialect, nil
+}
+
+type ddlConnector struct{ statements *[]string }
+
+func (c ddlConnector) Connect(context.Context) (sqldriver.Conn, error) {
+	return ddlConn{statements: c.statements}, nil
+}
+
+func (c ddlConnector) Driver() sqldriver.Driver { return nil }
+
+type ddlConn struct{ statements *[]string }
+
+func (c ddlConn) Prepare(string) (sqldriver.Stmt, error) { return nil, nil }
+func (c ddlConn) Close() error                           { return nil }
+func (c ddlConn) Begin() (sqldriver.Tx, error)           { return nil, nil }
+func (c ddlConn) ExecContext(_ context.Context, query string, _ []sqldriver.NamedValue) (sqldriver.Result, error) {
+	*c.statements = append(*c.statements, query)
+	return sqldriver.RowsAffected(0), nil
+}
+
+func schemaStatements(t *testing.T, dialect db.Dialect, fn func(context.Context, *db.SchemaBuilder) error) []string {
+	t.Helper()
+
+	var statements []string
+	conn, err := db.Open(db.Config{URL: "ddl://localhost/app"}, ddlDriver{dialect: dialect, statements: &statements})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if err := fn(t.Context(), conn.Schema()); err != nil {
+		t.Fatal(err)
+	}
+
+	return statements
+}
+
+func TestULIDColumnsCompileAsVarcharOnPostgres(t *testing.T) {
+	cases := []struct {
+		name    string
+		dialect db.Dialect
+		want    string
+		char    string
+	}{
+		{"postgres", db.Postgres, `"id" varchar(26) not null, "account_id" varchar(26) not null, "target_type" varchar(255) not null, "target_id" varchar(26) not null, "code" char(26) not null`, `"code" char(26)`},
+		{"mysql", db.MySQL, "`id` char(26) not null, `account_id` char(26) not null, `target_type` varchar(255) not null, `target_id` char(26) not null, `code` char(26) not null", "`code` char(26)"},
+		{"mariadb", db.MariaDB, "`id` char(26) not null, `account_id` char(26) not null, `target_type` varchar(255) not null, `target_id` char(26) not null, `code` char(26) not null", "`code` char(26)"},
+		{"sqlite", db.SQLite, `"id" varchar not null, "account_id" varchar not null, "target_type" varchar not null, "target_id" varchar not null, "code" varchar not null`, `"code" varchar`},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			statements := schemaStatements(t, c.dialect, func(ctx context.Context, schema *db.SchemaBuilder) error {
+				return schema.Create(ctx, "ulids", func(table *db.Blueprint) {
+					table.ULID("id").Primary()
+					table.ForeignULID("account_id")
+					table.ULIDMorphs("target")
+					table.Char("code").Length(26)
+				})
+			})
+			if len(statements) == 0 || !strings.Contains(statements[0], c.want) {
+				t.Errorf("Create DDL = %v, want %q", statements, c.want)
+			}
+			if !strings.Contains(statements[0], c.char) {
+				t.Errorf("Char(26) DDL = %v, want %q unchanged", statements, c.char)
+			}
+		})
+	}
+
+	// Altering a table on PostgreSQL uses varchar(26) for ULID columns too.
+	alter := schemaStatements(t, db.Postgres, func(ctx context.Context, schema *db.SchemaBuilder) error {
+		return schema.Alter(ctx, "ulids", func(table *db.Blueprint) {
+			table.ULID("token").Change()
+		})
+	})
+	if len(alter) == 0 || !strings.Contains(alter[0], `alter column "token" type varchar(26)`) {
+		t.Errorf("Postgres Alter Change DDL = %v, want varchar(26)", alter)
+	}
+}
+
+func TestULIDLookupsUseColumnIndexesOnPostgres(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_ulids", func(table *db.Blueprint) {
+			table.ULID("id").Primary()
+			table.ULID("code").Unique()
+		})
+
+		id := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+		if err := db.Table("dbtest_ulids").On(conn).Insert(ctx, db.Values{"id": id, "code": id}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.Table("dbtest_ulids").On(conn).WhereEq("id", id).Value[string](ctx, "code")
+		if err != nil || got != id {
+			t.Fatalf("lookup by ULID = %q (%v), want %q", got, err, id)
+		}
+
+		if conn.Dialect() != db.Postgres {
+			return
+		}
+
+		var plans [][]string
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+				return err
+			}
+			byKey, err := db.Select[string](ctx, "EXPLAIN (COSTS OFF) SELECT 1 FROM dbtest_ulids WHERE id = ?", id)
+			if err != nil {
+				return err
+			}
+			byUnique, err := db.Select[string](ctx, "EXPLAIN (COSTS OFF) SELECT 1 FROM dbtest_ulids WHERE code = ?", id)
+			if err != nil {
+				return err
+			}
+			plans = [][]string{byKey, byUnique}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, plan := range plans {
+			if !slices.ContainsFunc(plan, func(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "Index Cond:") }) {
+				t.Errorf("a lookup by ULID should use the column's index: %v", plan)
+			}
 		}
 	})
 }

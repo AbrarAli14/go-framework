@@ -306,9 +306,10 @@ func (b *Blueprint) After(column string, add func(table *Blueprint)) {
 // UUID adds a column for a UUID.
 func (b *Blueprint) UUID(name string) *Column { return b.column(uuidColumn, name) }
 
-// ULID adds a column for a ULID.
+// ULID adds a column for a ULID: varchar(26) on PostgreSQL so text lookups
+// can use its index, char(26) on MySQL and MariaDB, and varchar on SQLite.
 func (b *Blueprint) ULID(name string) *Column {
-	c := b.column(charColumn, name)
+	c := b.column(ulidColumn, name)
 	c.length = 26
 
 	return c
@@ -733,6 +734,7 @@ const (
 	yearColumn
 	binaryColumn
 	uuidColumn
+	ulidColumn
 	ipAddressColumn
 	macAddressColumn
 	setColumn

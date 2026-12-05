@@ -724,6 +724,17 @@ func (b *Blueprint) columnType(c *Column) string {
 		}
 
 		return "varchar"
+	case ulidColumn:
+		switch {
+		case pg:
+			// A ULID parameter binds as text, and PostgreSQL compares a char(26)
+			// column against text as text, which no index on the column serves.
+			return "varchar(" + strconv.Itoa(c.length) + ")"
+		case sqlite:
+			return "varchar"
+		}
+
+		return "char(" + strconv.Itoa(c.length) + ")"
 	case ipAddressColumn:
 		switch {
 		case pg:
