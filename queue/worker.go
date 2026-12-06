@@ -21,6 +21,10 @@ import (
 // errorsTTL is how long the worker counts a job's errors for MaxErrors.
 const errorsTTL = 24 * time.Hour
 
+// ErrReservationLost is returned by [Worker.Process] when settling a job finds
+// that its reservation expired and another worker claimed it.
+var ErrReservationLost = errors.New("queue: the job's reservation was lost")
+
 // JobInfo identifies the job associated with a [JobProcessed] or [JobFailed]
 // event.
 type JobInfo struct {
@@ -36,7 +40,7 @@ type JobInfo struct {
 	Attempt int
 }
 
-// JobProcessed is emitted after a worker finishes processing a job attempt.
+// JobProcessed is emitted after a worker finishes and settles a job attempt.
 type JobProcessed struct {
 	// Job identifies the job that ran.
 	Job JobInfo
@@ -100,8 +104,9 @@ type place struct {
 
 // Process executes a single attempt of job while renewing its reservation
 // every [Heartbeat], then deletes, releases, or permanently fails it according
-// to the result. It returns an error only if settling the job with the driver
-// fails, such as when the backend cannot be reached.
+// to the result. It returns an error if settling the job with the driver
+// fails, including [ErrReservationLost] when another worker claimed an expired
+// reservation.
 func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	ctx = db.TrackWrites(ctx)
 	started := time.Now()
@@ -131,7 +136,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		res = res.waitForLimit(ctx, p, options).withinRetryFor(ctx, p, options, job.Attempts())
 	}
 	outcome, err := w.settle(ctx, spanCtx, job, p, pl, options, counted, res)
-	endSpan(span, res)
+	endSpan(span, res, err)
 	if err != nil {
 		return Processed{}, err
 	}
@@ -211,37 +216,52 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 	spanCtx = context.WithoutCancel(spanCtx)
 	switch res.kind {
 	case ranReleased:
-		_, err := job.Release(ctx, res.delay)
-		return Released, err
+		held, err := job.Release(ctx, res.delay)
+		return Released, checkSettled(held, err)
 	case ranFailed:
 		if res.retry && !w.outOfRetries(ctx, job, options, counted) {
 			delay := options.backoff(job.Attempts())
+			held, err := job.Release(ctx, delay)
+			if err := checkSettled(held, err); err != nil {
+				return Retrying, err
+			}
 			w.q.warnRetry(spanCtx, res.err, "attempt", pl.number, "retry_in", delay.String())
-			_, err := job.Release(ctx, delay)
-			return Retrying, err
+			return Retrying, nil
 		}
 		held, kept, err := remove(ctx, job, res.err)
-		if err != nil {
+		if err := checkSettled(held, err); err != nil {
 			return Failed, err
 		}
-		if held {
-			if !kept {
-				w.q.recordFailed(ctx, FailedJob{ID: p.ID, Connection: pl.connection, Queue: pl.queue, Payload: job.Payload(), Error: res.err.Error(), FailedAt: scope.Now(ctx)})
-			}
-			w.q.failForGood(spanCtx, p, pl, options, res.err)
+		if !kept {
+			w.q.recordFailed(ctx, FailedJob{ID: p.ID, Connection: pl.connection, Queue: pl.queue, Payload: job.Payload(), Error: res.err.Error(), FailedAt: scope.Now(ctx)})
 		}
+		w.q.failForGood(spanCtx, p, pl, options, res.err)
 		if counted != nil {
 			counted.forget(ctx)
 		}
 
 		return Failed, nil
 	}
-	_, err := job.Delete(ctx)
+	held, err := job.Delete(ctx)
+	if err := checkSettled(held, err); err != nil {
+		return res.kind.outcome(), err
+	}
 	if counted != nil {
 		counted.forget(ctx)
 	}
 
-	return res.kind.outcome(), err
+	return res.kind.outcome(), nil
+}
+
+func checkSettled(held bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrReservationLost
+	}
+
+	return nil
 }
 
 // outOfRetries reports whether a failed job has used its last Tries or
@@ -265,18 +285,16 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 	name := cmp.Or(stored.Job, "an unreadable job")
 	ctx = values.WithEntry(ctx, slog.String("job", name))
 	held, kept, deleteErr := remove(ctx, job, err)
-	if deleteErr != nil {
-		return Processed{}, deleteErr
+	if err := checkSettled(held, deleteErr); err != nil {
+		return Processed{}, err
 	}
-	if held && !kept {
+	if !kept {
 		w.q.recordFailed(ctx, FailedJob{
 			ID: JobID(cmp.Or(string(stored.ID), NewID())), Connection: w.connection, Queue: job.Queue(),
 			Payload: job.Payload(), Error: err.Error(), FailedAt: scope.Now(ctx),
 		})
 	}
-	if held {
-		w.q.reportFailure(ctx, "", err)
-	}
+	w.q.reportFailure(ctx, "", err)
 
 	return Processed{Name: name, Outcome: Failed, Duration: time.Since(started), Err: err}, nil
 }
@@ -568,7 +586,7 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
 	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
-	defer func() { endSpan(span, res) }()
+	defer func() { endSpan(span, res, nil) }()
 	res = q.attempt(ctx, p, pl, job.options)
 	if res.kind != ranFailed {
 		return nil

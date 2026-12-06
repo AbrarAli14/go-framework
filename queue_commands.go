@@ -221,6 +221,12 @@ func (w *queueWorkCommand) process(ctx context.Context, worker *queue.Worker, jo
 	processed, err := worker.Process(ctx, job)
 	printing.Lock()
 	defer printing.Unlock()
+	if errors.Is(err, queue.ErrReservationLost) {
+		if c.Verbosity != console.Quiet {
+			c.Warn("another worker took over a job after its reservation lapsed")
+		}
+		return
+	}
 	if err != nil {
 		c.Errorf("a job couldn't be settled: %v", err)
 		return

@@ -1079,6 +1079,134 @@ func TestTheDatabaseDriverReturnsAJobItClaimedAsTheWorkerStopped(t *testing.T) {
 	})
 }
 
+type expiredDeleteDriver struct {
+	queue.Driver
+	conn *db.DB
+	once *sync.Once
+}
+
+func (d expiredDeleteDriver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
+	job, err := d.Driver.Reserve(ctx, queues)
+	if job == nil || err != nil {
+		return job, err
+	}
+
+	return &expiredDeleteJob{Reserved: job, driver: d.Driver, conn: d.conn, once: d.once}, nil
+}
+
+type expiredDeleteJob struct {
+	queue.Reserved
+	driver queue.Driver
+	conn   *db.DB
+	once   *sync.Once
+}
+
+func (j *expiredDeleteJob) Delete(ctx context.Context) (bool, error) {
+	var setupErr error
+	j.once.Do(func() {
+		expired := time.Now().Add(-(queue.Lease + 5*time.Second))
+		if _, err := db.Table("apptest_jobs").On(j.conn).Update(ctx, db.Values{"reserved_at": expired}); err != nil {
+			setupErr = err
+			return
+		}
+		reclaimed, err := j.driver.Reserve(ctx, []string{j.Queue()})
+		if err != nil {
+			setupErr = err
+			return
+		}
+		if reclaimed != nil {
+			_, setupErr = reclaimed.Release(ctx, 0)
+		}
+	})
+	if setupErr != nil {
+		return false, setupErr
+	}
+
+	return j.Reserved.Delete(ctx)
+}
+
+type failingDeleteDriver struct{ queue.Driver }
+
+func (d failingDeleteDriver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
+	job, err := d.Driver.Reserve(ctx, queues)
+	if job == nil || err != nil {
+		return job, err
+	}
+
+	return failingDeleteJob{job}, nil
+}
+
+type failingDeleteJob struct{ queue.Reserved }
+
+func (j failingDeleteJob) Delete(context.Context) (bool, error) {
+	return false, errors.New("delete failed")
+}
+
+func TestQueueWorkWarnsWhenAReservationIsLost(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		key := noteKey(t)
+		processedKey := key + "/processed"
+		options := queueOptions(cfg)
+		options.Listeners = []laravel.Listener{
+			laravel.Listen(func(_ context.Context, e queue.JobProcessed) error {
+				note(processedKey, fmt.Sprintf("attempt-%d", e.Job.Attempt))
+				return nil
+			}),
+		}
+		options.QueueConnections = map[string]queue.Connection{
+			"database": {
+				Driver: expiredDeleteDriver{Driver: queue.NewDatabaseDriver(conn, "apptest_jobs"), conn: conn, once: &sync.Once{}},
+				Queue:  "default",
+			},
+			"failing": {
+				Driver: failingDeleteDriver{Driver: queue.NewDatabaseDriver(conn, "apptest_jobs")},
+				Queue:  "default",
+			},
+		}
+		client := laraveltest.New(t, options)
+		if _, err := queue.Dispatch(client.Context(), noteJob{Key: key, Note: "ran"}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful().
+			AssertErrorOutputContains("another worker took over a job after its reservation lapsed").
+			AssertErrorOutputMissing("couldn't be settled")
+
+		if got := noted(processedKey); !slices.Equal(got, []string{"attempt-2"}) {
+			t.Errorf("JobProcessed attempts = %v, want only attempt-2 after attempt 1 lost ownership", got)
+		}
+		if got := noted(key); len(got) != 2 {
+			t.Errorf("noted %q, want attempt 1 and attempt 2", got)
+		}
+
+		// Quiet workers hide the lost-reservation warning just like other job lines,
+		// while actual settlement errors still report.
+		quietOptions := queueOptions(cfg)
+		quietOptions.QueueConnections = map[string]queue.Connection{
+			"database": {
+				Driver: expiredDeleteDriver{Driver: queue.NewDatabaseDriver(conn, "apptest_jobs"), conn: conn, once: &sync.Once{}},
+				Queue:  "default",
+			},
+			"failing": {
+				Driver: failingDeleteDriver{Driver: queue.NewDatabaseDriver(conn, "apptest_jobs")},
+				Queue:  "default",
+			},
+		}
+		quietWorker := laraveltest.New(t, quietOptions)
+		if _, err := queue.Dispatch(quietWorker.Context(), noteJob{Key: key + "/quiet", Note: "ran"}); err != nil {
+			t.Fatal(err)
+		}
+		quietWorker.Command("queue:work --stop-when-empty --quiet").AssertSuccessful().AssertNoOutput()
+
+		if _, err := queue.From(quietWorker.Context()).Connection("failing").Dispatch(quietWorker.Context(), noteJob{Key: key + "/err", Note: "ran"}); err != nil {
+			t.Fatal(err)
+		}
+		quietWorker.Command("queue:work failing --stop-when-empty").AssertSuccessful().
+			AssertErrorOutputContains("a job couldn't be settled: delete failed")
+	})
+}
+
 func TestOnlyTheLatestDebouncedDispatchRuns(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		key := noteKey(t)

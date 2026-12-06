@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -48,8 +49,9 @@ func messagingSystem(job Reserved) string {
 	}
 }
 
-// endSpan ends an attempt's span. A failed attempt marks it as failed.
-func endSpan(span trace.Span, res result) {
+// endSpan ends an attempt's span. A failed attempt or settlement error marks
+// it as failed.
+func endSpan(span trace.Span, res result, settleErr error) {
 	if span == nil {
 		return
 	}
@@ -57,5 +59,5 @@ func endSpan(span trace.Span, res result) {
 	if res.kind == ranFailed {
 		failed = res.err
 	}
-	telemetry.End(span, failed)
+	telemetry.End(span, cmp.Or(failed, settleErr))
 }
