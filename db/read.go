@@ -763,9 +763,6 @@ func (q *Query) only(column string) *Query {
 func (q *Query) Exists(ctx context.Context) (bool, error) {
 	conn := q.conn(ctx)
 	c := q.clone()
-	if c.err != nil {
-		return false, c.err
-	}
 	c.keys = nil
 
 	var sql string
@@ -803,9 +800,8 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 // clearing its order, or clamping its limit to 1 would alter existence.
 func (q *Query) existsNeedsSubquery() bool {
 	return len(q.unions) > 0 ||
-		(q.distinct && (q.offset > 0 || q.limitPer != "")) ||
-		(len(q.havings) > 0 && len(q.columns) > 0) ||
-		(q.limitPer != "" && (q.hasLimit || q.offset > 0))
+		(q.distinct && q.offset > 0) ||
+		(len(q.havings) > 0 && len(q.columns) > 0)
 }
 
 // Count returns the number of matching rows. When the query uses
