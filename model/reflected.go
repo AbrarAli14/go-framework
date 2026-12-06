@@ -37,7 +37,7 @@ func KeyField(t reflect.Type) (reflect.StructField, error) {
 func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, error) {
 	s := schemaFor(t)
 	models := reflect.New(reflect.SliceOf(t))
-	err := db.Table(s.table).Select(s.columns...).WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
+	err := s.baseQuery.WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
 
 	return models.Elem(), err
 }
@@ -49,13 +49,16 @@ func init() {
 			return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
 		}
 
-		return scope, nil
+		return func(q *db.Query) *db.Query {
+			q, _ = scope(q)
+			return q
+		}, nil
 	}
 	hooks.ModelRows = func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error) {
 		s := schemaFor(t)
 		method := reflect.New(t).MethodByName(name)
 		b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
-		b.start(db.Table(s.table).Select(s.columns...))
+		b.start(s.baseQuery)
 
 		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).rows(ctx, column, keys)
 	}

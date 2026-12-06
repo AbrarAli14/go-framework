@@ -24,6 +24,7 @@
 package hash
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -87,14 +88,9 @@ func (r PasswordRule) Validate(_ context.Context, f validation.Field) error {
 		return nil
 	}
 
-	msg := r.message
-	if msg == "" {
-		msg = "The :attribute field must not be greater than :max bytes."
-	}
-
 	return &validation.Failure{
 		Rule:    "max_bytes",
-		Message: msg,
+		Message: cmp.Or(r.message, "The :attribute field must not be greater than :max bytes."),
 		Replace: map[string]string{"max": strconv.Itoa(MaxBytes)},
 	}
 }
@@ -121,8 +117,6 @@ func From(ctx context.Context) Hasher {
 	return hasher(ctx, "hash.From")
 }
 
-// hasher returns the hasher of the application that ctx carries. function
-// names the exported function that needed it, for the panic.
 func hasher(ctx context.Context, function string) Hasher {
 	return scope.Get[interface{ Hasher() Hasher }](ctx, function).Hasher()
 }
@@ -136,13 +130,8 @@ type Hasher struct {
 	Rounds int
 }
 
-// rounds returns the hasher's rounds, or the default.
 func (h Hasher) rounds() int {
-	if h.Rounds == 0 {
-		return 12
-	}
-
-	return h.Rounds
+	return cmp.Or(h.Rounds, 12)
 }
 
 // Make returns the bcrypt hash of password in $2y$ format. It returns
@@ -153,6 +142,8 @@ func (h Hasher) Make(password string) (string, error) {
 		return "", ErrTooLong
 	}
 
+	// Go's bcrypt hashes with its default cost rather than rejecting one
+	// that is too low.
 	rounds := h.rounds()
 	if rounds < MinRounds {
 		return "", fmt.Errorf("hash: %w", bcrypt.InvalidCostError(rounds))

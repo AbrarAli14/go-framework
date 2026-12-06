@@ -35,7 +35,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/internal/fake"
@@ -47,12 +46,10 @@ import (
 // failures on the test associated with the client passed to [New]. Fake is
 // safe for concurrent use.
 type Fake struct {
-	t      testing.TB
-	only   []reflect.Type
-	except []reflect.Type
-
-	mu      sync.Mutex
-	started []workflow.Recorded
+	t       testing.TB
+	only    []reflect.Type
+	except  []reflect.Type
+	started fake.List[workflow.Recorded]
 }
 
 // Option configures which workflow types a [Fake] records.
@@ -102,19 +99,13 @@ func (f *Fake) Records(workflow any) bool {
 
 // Record stores a started workflow run in the fake.
 func (f *Fake) Record(start workflow.Recorded) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.started = append(f.started, start)
+	f.started.Add(start)
 }
 
 // Starts returns a copy of every recorded workflow start, in the order they
 // started.
 func (f *Fake) Starts() []workflow.Recorded {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return slices.Clone(f.started)
+	return f.started.All()
 }
 
 // Started returns all recorded workflow values of type W in the order they
@@ -144,10 +135,10 @@ func (f *Fake) AssertStarted[W any](match ...func(W) bool) {
 		return
 	}
 	if len(match) > 0 && len(started) > 0 {
-		f.t.Errorf("workflowtest: expected a run of %s that matches, but none of the %d started matches", name[W](), len(started))
+		f.t.Errorf("workflowtest: expected a run of %s that matches, but none of the %d started matches", reflect.TypeFor[W](), len(started))
 		return
 	}
-	f.t.Errorf("workflowtest: expected a run of %s to start, but none did. Started: %s", name[W](), f.names())
+	f.t.Errorf("workflowtest: expected a run of %s to start, but none did. Started: %s", reflect.TypeFor[W](), f.names())
 }
 
 // AssertStartedTimes fails the test unless workflows of type W were started
@@ -156,7 +147,7 @@ func (f *Fake) AssertStartedTimes[W any](times int) {
 	f.t.Helper()
 
 	if started := len(f.Started[W]()); started != times {
-		f.t.Errorf("workflowtest: expected %d runs of %s to start, but %d did. Started: %s", times, name[W](), started, f.names())
+		f.t.Errorf("workflowtest: expected %d runs of %s to start, but %d did. Started: %s", times, reflect.TypeFor[W](), started, f.names())
 	}
 }
 
@@ -167,7 +158,7 @@ func (f *Fake) AssertNotStarted[W any](match ...func(W) bool) {
 	f.t.Helper()
 
 	if found := len(matching(f.Started[W](), match)); found > 0 {
-		f.t.Errorf("workflowtest: expected no run of %s to start, but %d did", name[W](), found)
+		f.t.Errorf("workflowtest: expected no run of %s to start, but %d did", reflect.TypeFor[W](), found)
 	}
 }
 
@@ -197,10 +188,6 @@ func matching[W any](started []W, match []func(W) bool) []W {
 	return slices.DeleteFunc(started, func(w W) bool {
 		return slices.ContainsFunc(match, func(m func(W) bool) bool { return !m(w) })
 	})
-}
-
-func name[W any]() string {
-	return reflect.TypeFor[W]().String()
 }
 
 func types(values []any) []reflect.Type {
@@ -296,8 +283,7 @@ func (r *Run) Advance() *Run {
 	r.t.Helper()
 
 	ctx := r.client.Context()
-	w := workflow.From(ctx)
-	if err := w.Advance(ctx, r.id, r.replacements); err != nil {
+	if err := workflow.From(ctx).Advance(ctx, r.id, r.replacements); err != nil {
 		r.t.Fatalf("workflowtest: the run couldn't advance: %v", err)
 	}
 	info, found, err := workflow.Find(ctx, r.id)
@@ -394,8 +380,8 @@ func (r *Run) AssertCompletedWith(expected any) *Run {
 	if err != nil {
 		r.t.Fatalf("workflowtest: the expected output doesn't encode as JSON: %v", err)
 	}
-	if got := canonical(r.info.Output); got != canonical(want) {
-		r.t.Errorf("workflowtest: the run returned %s, want %s", got, canonical(want))
+	if got, want := canonical(r.info.Output), canonical(want); got != want {
+		r.t.Errorf("workflowtest: the run returned %s, want %s", got, want)
 	}
 
 	return r

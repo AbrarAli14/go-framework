@@ -42,32 +42,6 @@ func NewDatabaseStore(conn *db.DB, table string, lockConn *db.DB, lockTable stri
 	return d
 }
 
-// expiration returns when a row written now on conn with ttl expires. It
-// rounds up to conn's precision, which would otherwise truncate the time and
-// shorten the row's life.
-func expiration(conn *db.DB, now time.Time, ttl time.Duration) time.Time {
-	expires := now.Add(ttl)
-	if truncated := expires.Truncate(conn.TimePrecision()); !truncated.Equal(expires) {
-		return truncated.Add(conn.TimePrecision())
-	}
-
-	return expires
-}
-
-// locks returns a query on the lock table. It runs outside any transaction
-// open on the lock connection, so other connections see a lock while it's held
-// and a rollback doesn't release it. SQLite allows one writer, so a lock taken
-// outside a transaction that has written would wait for that transaction to
-// end; there, locks join the transaction, and other processes can't write
-// until it ends anyway.
-func (d *DatabaseStore) locks(ctx context.Context) *db.Query {
-	if d.lockConn.Dialect() == db.SQLite {
-		return db.Table(d.lockTable).On(d.lockConn.Within(ctx))
-	}
-
-	return db.Table(d.lockTable).On(d.lockConn)
-}
-
 // Get returns the raw bytes stored under key, or nil if the key is missing or
 // has expired.
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
@@ -75,7 +49,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 		Value      string
 		Expiration time.Time
 	}
-	rows, err := db.Table(d.table).On(d.conn.Within(ctx)).Select("value", "expiration").Where("key", "=", key).Get[cacheRow](ctx)
+	rows, err := d.values(ctx).Select("value", "expiration").Where("key", "=", key).Get[cacheRow](ctx)
 	if err != nil || len(rows) == 0 || !rows[0].Expiration.After(scope.Now(ctx)) {
 		return nil, err
 	}
@@ -87,7 +61,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	now := scope.Now(ctx)
 	row := db.Values{"key": key, "value": string(value), "expiration": expiration(d.conn, now, ttl)}
-	if _, err := db.Table(d.table).On(d.conn.Within(ctx)).Upsert(ctx, []db.Values{row}, []string{"key"}, nil); err != nil {
+	if _, err := d.values(ctx).Upsert(ctx, []db.Values{row}, []string{"key"}, nil); err != nil {
 		return err
 	}
 	d.prune(ctx, now)
@@ -101,16 +75,16 @@ func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl t
 func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
 	expires := expiration(d.conn, now, ttl)
-	values := db.Values{"value": string(value), "expiration": expires}
+	update := db.Values{"value": string(value), "expiration": expires}
 
 	if old == nil {
-		inserted, err := db.Table(d.table).On(d.conn.Within(ctx)).InsertOrIgnore(ctx, db.Values{"key": key, "value": string(value), "expiration": expires})
+		inserted, err := d.values(ctx).InsertOrIgnore(ctx, db.Values{"key": key, "value": string(value), "expiration": expires})
 		if err != nil || inserted > 0 {
 			return inserted > 0, err
 		}
 
 		// The key has a row, which may have expired and may be replaced.
-		replaced, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("expiration", "<=", now).Update(ctx, values)
+		replaced, err := d.values(ctx).Where("key", "=", key).Where("expiration", "<=", now).Update(ctx, update)
 		if err != nil || replaced == 0 {
 			return false, err
 		}
@@ -125,8 +99,8 @@ func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, val
 	if dialect := d.conn.Dialect(); dialect == db.MySQL || dialect == db.MariaDB {
 		current = db.Raw("cast(? as binary)", string(old))
 	}
-	live := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("value", "=", current).Where("expiration", ">", now)
-	swapped, err := live.Update(ctx, values)
+	live := d.values(ctx).Where("key", "=", key).Where("value", "=", current).Where("expiration", ">", now)
+	swapped, err := live.Update(ctx, update)
 
 	return swapped > 0, err
 }
@@ -159,14 +133,14 @@ func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (in
 
 // Forget deletes the row for key from the cache table.
 func (d *DatabaseStore) Forget(ctx context.Context, key string) error {
-	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Delete(ctx)
+	_, err := d.values(ctx).Where("key", "=", key).Delete(ctx)
 
 	return err
 }
 
 // Flush deletes every row from the cache values table.
 func (d *DatabaseStore) Flush(ctx context.Context) error {
-	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Delete(ctx)
+	_, err := d.values(ctx).Delete(ctx)
 
 	return err
 }
@@ -242,8 +216,40 @@ func (d *DatabaseStore) prune(ctx context.Context, now time.Time) {
 }
 
 func (d *DatabaseStore) deleteExpired(ctx context.Context, now time.Time) error {
-	_, valuesErr := db.Table(d.table).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
+	_, valuesErr := d.values(ctx).Where("expiration", "<=", now).Delete(ctx)
 	_, locksErr := d.locks(ctx).Where("expiration", "<=", now).Delete(ctx)
 
 	return errors.Join(valuesErr, locksErr)
+}
+
+// values returns a query on the values table, which joins a transaction
+// open on the values connection.
+func (d *DatabaseStore) values(ctx context.Context) *db.Query {
+	return db.Table(d.table).On(d.conn.Within(ctx))
+}
+
+// expiration returns when a row written now on conn with ttl expires. It
+// rounds up to conn's precision, which would otherwise truncate the time and
+// shorten the row's life.
+func expiration(conn *db.DB, now time.Time, ttl time.Duration) time.Time {
+	expires := now.Add(ttl)
+	if truncated := expires.Truncate(conn.TimePrecision()); !truncated.Equal(expires) {
+		return truncated.Add(conn.TimePrecision())
+	}
+
+	return expires
+}
+
+// locks returns a query on the lock table. It runs outside any transaction
+// open on the lock connection, so other connections see a lock while it's held
+// and a rollback doesn't release it. SQLite allows one writer, so a lock taken
+// outside a transaction that has written would wait for that transaction to
+// end; there, locks join the transaction, and other processes can't write
+// until it ends anyway.
+func (d *DatabaseStore) locks(ctx context.Context) *db.Query {
+	if d.lockConn.Dialect() == db.SQLite {
+		return db.Table(d.lockTable).On(d.lockConn.Within(ctx))
+	}
+
+	return db.Table(d.lockTable).On(d.lockConn)
 }

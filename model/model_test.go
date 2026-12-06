@@ -48,6 +48,13 @@ func (Post) TableName() string { return "modeltest_posts" }
 // posts: Hello (12 votes), Popular (99), and Draft (500, unpublished).
 func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 	t.Helper()
+	eachWithListener(t, func(t *testing.T, conn *db.DB, _ func(fn func() error) ([]string, error)) {
+		test(t, conn)
+	})
+}
+
+func eachWithListener(t *testing.T, test func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error))) {
+	t.Helper()
 
 	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
 	urls := []struct{ name, url string }{
@@ -63,19 +70,22 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 				t.Skip("no database URL is set")
 			}
 
-			conn, err := db.Open(db.Config{URL: u.url}, postgres.Driver, mysql.Driver, sqlite.Driver)
+			var recorded []string
+			recording := false
+			conn, err := db.Open(db.Config{
+				URL: u.url,
+				Listener: func(_ context.Context, q db.ExecutedQuery) {
+					if recording {
+						recorded = append(recorded, strings.ToLower(q.SQL))
+					}
+				},
+			}, postgres.Driver, mysql.Driver, sqlite.Driver)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = conn.Close() })
 
-			id, timestamp := "integer primary key autoincrement", "datetime"
-			switch conn.Dialect() {
-			case db.Postgres:
-				id, timestamp = "bigserial primary key", "timestamp(6)"
-			case db.MySQL, db.MariaDB:
-				id, timestamp = "bigint unsigned auto_increment primary key", "datetime(6)"
-			}
+			id, timestamp := dialectColumns(conn)
 			for _, statement := range []string{
 				"drop table if exists modeltest_posts",
 				"create table modeltest_posts (id " + id + ", title varchar(255) not null, slug varchar(255) not null unique, body text null, votes integer not null default 0, status varchar(20) not null default 'draft', published_at " + timestamp + " null, created_at " + timestamp + " null, updated_at " + timestamp + " null)",
@@ -99,8 +109,27 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 				}
 			}
 
-			test(t, conn)
+			capture := func(fn func() error) ([]string, error) {
+				recorded = nil
+				recording = true
+				err := fn()
+				recording = false
+				return slices.Clone(recorded), err
+			}
+
+			test(t, conn, capture)
 		})
+	}
+}
+
+func dialectColumns(conn *db.DB) (id, timestamp string) {
+	switch conn.Dialect() {
+	case db.Postgres:
+		return "bigserial primary key", "timestamp(6)"
+	case db.MySQL, db.MariaDB:
+		return "bigint unsigned auto_increment primary key", "datetime(6)"
+	default:
+		return "integer primary key autoincrement", "datetime"
 	}
 }
 
@@ -1241,7 +1270,7 @@ func TestModelsWriteFieldsUnderANilEmbeddedPointer(t *testing.T) {
 	})
 }
 
-// Story is a post with hooks: its slug tickets its title, a locked one
+// Story is a post with hooks: its slug tracks its title, a locked one
 // can't change or be deleted, and each create records a ticket in the
 // same transaction.
 type Story struct {
@@ -1638,11 +1667,7 @@ func TestModelWhereComparisonShorthands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := make([]string, len(rows))
-			for i, p := range rows {
-				out[i] = p.Title
-			}
-			return out
+			return titles(rows)
 		}
 
 		if got := names(model.Query[Post]().WhereEq("votes", 12)); !slices.Equal(got, []string{"Hello"}) {

@@ -69,16 +69,16 @@ func (f *Fake) RecordQueued(_ context.Context, email mail.QueuedEmail) error {
 	return nil
 }
 
-// QueuedEmails returns a copy of every queued email recorded by the fake, in
-// the order they were queued.
-func (f *Fake) QueuedEmails() []mail.QueuedEmail {
-	return f.queued.All()
-}
-
 // Emails returns a copy of every sent email recorded by the fake, in the order
 // they were sent.
 func (f *Fake) Emails() []*mail.Email {
 	return f.emails.All()
+}
+
+// QueuedEmails returns a copy of every queued email recorded by the fake, in
+// the order they were queued.
+func (f *Fake) QueuedEmails() []mail.QueuedEmail {
+	return f.queued.All()
 }
 
 // AssertNothingSent fails the test if any email was sent or queued.

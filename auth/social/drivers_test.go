@@ -254,7 +254,6 @@ func TestOnlyRegisteredProvidersAreFound(t *testing.T) {
 	client.FakeSocial("okta", &social.Profile{ID: "1"}).Get("/auth/okta/callback").AssertNotFound()
 }
 
-// socialPackage is a package that adds a social provider.
 type socialPackage struct {
 	name     social.Provider
 	provider social.OAuth2

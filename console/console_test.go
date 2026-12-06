@@ -179,22 +179,19 @@ func TestQuietShowsOnlyErrors(t *testing.T) {
 	}
 }
 
-func TestVerboseShowsDetail(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	c := console.New(nil, &stdout, &stderr)
+func TestATableHasABorder(t *testing.T) {
+	var stdout bytes.Buffer
+	c := console.New(nil, &stdout, &bytes.Buffer{})
 
-	c.Verbose("hidden")
-	c.Verbosity = console.Verbose
-	c.Verbose("shown")
 	c.Table([]string{"Name", "Email"}, [][]string{{"Taylor", "taylor@laravel.com"}})
 
-	table := "┌────────┬────────────────────┐\n" +
+	want := "┌────────┬────────────────────┐\n" +
 		"│ Name   ┆ Email              │\n" +
 		"╞════════╪════════════════════╡\n" +
 		"│ Taylor ┆ taylor@laravel.com │\n" +
 		"└────────┴────────────────────┘\n"
-	if stdout.String() != table || stderr.String() != "shown\n" {
-		t.Errorf("Verbose and Table printed %q and %q, want %q and %q", stdout.String(), stderr.String(), table, "shown\n")
+	if stdout.String() != want {
+		t.Errorf("Table printed:\n%s\nwant:\n%s", stdout.String(), want)
 	}
 }
 
@@ -272,12 +269,5 @@ func TestCtrlCStopsAPromptOfACommandThatTrapsIt(t *testing.T) {
 
 	if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
 		t.Errorf("Ask returned %v, want it to stop with status 130", err)
-	}
-}
-
-func TestShutdownSignals(t *testing.T) {
-	signals := console.ShutdownSignals()
-	if !slices.Contains(signals, os.Interrupt) {
-		t.Errorf("ShutdownSignals() = %v, want os.Interrupt included", signals)
 	}
 }

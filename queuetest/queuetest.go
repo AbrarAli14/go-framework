@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +38,8 @@ type Fake struct {
 	only   []reflect.Type
 	except []reflect.Type
 
-	mu      sync.Mutex
-	pushed  []queue.Pushed
-	batches []queue.Batched
+	pushed  fake.List[queue.Pushed]
+	batches fake.List[queue.Batched]
 }
 
 // Option configures which job types a [Fake] records.
@@ -91,16 +89,12 @@ func (r *Fake) Records(job any) bool {
 
 // Record stores a dispatched job in the fake.
 func (r *Fake) Record(job queue.Pushed) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.pushed = append(r.pushed, job)
+	r.pushed.Add(job)
 }
 
 // RecordBatch stores a dispatched batch in the fake.
 func (r *Fake) RecordBatch(batch queue.Batched) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.batches = append(r.batches, batch)
+	r.batches.Add(batch)
 }
 
 // Job holds a dispatched job of type T recorded by a [Fake], along with its
@@ -126,7 +120,7 @@ type Job[T any] struct {
 // dispatched.
 func (r *Fake) Pushed[T any]() []Job[T] {
 	var jobs []Job[T]
-	for _, pushed := range r.recorded() {
+	for _, pushed := range r.pushed.All() {
 		if job, ok := pushed.Job.(T); ok {
 			jobs = append(jobs, Job[T]{Job: job, ID: pushed.ID, Connection: pushed.Connection, Queue: pushed.Queue, Delay: pushed.Delay, Chain: pushed.Chain, Batch: pushed.Batch})
 		}
@@ -176,7 +170,7 @@ func (r *Fake) AssertNotPushed[T any](match ...func(Job[T]) bool) {
 func (r *Fake) AssertNothingPushed() {
 	r.t.Helper()
 
-	if len(r.recorded()) > 0 {
+	if len(r.pushed.All()) > 0 {
 		r.t.Errorf("queuetest: expected no jobs to be dispatched. Dispatched: %s", r.names())
 	}
 }
@@ -220,10 +214,7 @@ func (r *Fake) AssertPushedWithoutChain[T any]() {
 // Batches returns a copy of every recorded batch, in the order they were
 // dispatched.
 func (r *Fake) Batches() []queue.Batched {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return slices.Clone(r.batches)
+	return r.batches.All()
 }
 
 // AssertBatched fails the test unless at least one recorded batch satisfies
@@ -255,15 +246,8 @@ func (r *Fake) AssertNothingBatched() {
 	}
 }
 
-func (r *Fake) recorded() []queue.Pushed {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return slices.Clone(r.pushed)
-}
-
 func (r *Fake) names() string {
-	pushed := r.recorded()
+	pushed := r.pushed.All()
 	if len(pushed) == 0 {
 		return "nothing"
 	}

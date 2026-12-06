@@ -25,11 +25,7 @@ func (b *Blueprint) createSQL() ([]string, error) {
 		if command.kind != addColumn {
 			continue
 		}
-		definition, err := b.columnSQL(command.column)
-		if err != nil {
-			return nil, err
-		}
-		definitions = append(definitions, definition)
+		definitions = append(definitions, b.columnSQL(command.column))
 	}
 
 	primary := b.primaryKey()
@@ -122,10 +118,7 @@ func (b *Blueprint) alterSQL(command *schemaCommand) ([]string, error) {
 
 	switch command.kind {
 	case addColumn:
-		definition, err := b.columnSQL(command.column)
-		if err != nil {
-			return nil, err
-		}
+		definition := b.columnSQL(command.column)
 		add := "alter table " + table + " add column "
 		if b.mysql() {
 			add = "alter table " + table + " add "
@@ -228,12 +221,7 @@ func (b *Blueprint) columnExtras(c *Column) []string {
 func (b *Blueprint) changeSQL(c *Column) ([]string, error) {
 	table := b.quote(b.table)
 	if b.mysql() {
-		definition, err := b.columnSQL(c)
-		if err != nil {
-			return nil, err
-		}
-
-		return []string{"alter table " + table + " modify " + definition + algorithmSQL(b.dialect, c.instant, c.lock)}, nil
+		return []string{"alter table " + table + " modify " + b.columnSQL(c) + algorithmSQL(b.dialect, c.instant, c.lock)}, nil
 	}
 
 	if c.generated() {
@@ -262,12 +250,9 @@ func (b *Blueprint) changeSQL(c *Column) ([]string, error) {
 	} else {
 		changes = append(changes, alter+"set not null")
 	}
-	switch value, ok, err := b.defaultSQL(c); {
-	case err != nil:
-		return nil, err
-	case ok:
+	if value, ok := b.defaultSQL(c); ok {
 		changes = append(changes, alter+"set default "+value)
-	case !c.autoIncrement:
+	} else if !c.autoIncrement {
 		changes = append(changes, alter+"drop default")
 	}
 
@@ -286,7 +271,21 @@ func (b *Blueprint) indexSQL(index *Index) ([]string, error) {
 	table, name, columns := b.quote(b.table), b.quote(index.name), quoteAll(b.dialect, index.columns)
 
 	if b.mysql() {
-		kind := map[indexKind]string{primaryIndex: "primary key", uniqueIndex: "unique " + name, plainIndex: "index " + name, fullTextIndex: "fulltext " + name, spatialIndex: "spatial index " + name, vectorIndex: "vector index " + name}[index.kind]
+		var kind string
+		switch index.kind {
+		case primaryIndex:
+			kind = "primary key"
+		case uniqueIndex:
+			kind = "unique " + name
+		case plainIndex:
+			kind = "index " + name
+		case fullTextIndex:
+			kind = "fulltext " + name
+		case spatialIndex:
+			kind = "spatial index " + name
+		case vectorIndex:
+			kind = "vector index " + name
+		}
 		sql := "alter table " + table + " add " + kind + " " + b.algorithm(index) + "(" + columns + ")"
 		if index.kind == vectorIndex {
 			sql += " distance=cosine"
@@ -378,13 +377,10 @@ func (b *Blueprint) checkSQL(command *schemaCommand) string {
 }
 
 // columnSQL returns a column's definition: its name, type, and modifiers.
-func (b *Blueprint) columnSQL(c *Column) (string, error) {
+func (b *Blueprint) columnSQL(c *Column) string {
 	sql := b.quote(c.name) + " " + b.columnType(c)
 
-	defaultValue, hasDefault, err := b.defaultSQL(c)
-	if err != nil {
-		return "", err
-	}
+	defaultValue, hasDefault := b.defaultSQL(c)
 	if c.generated() {
 		hasDefault = false
 	}
@@ -443,7 +439,7 @@ func (b *Blueprint) columnSQL(c *Column) (string, error) {
 		sql += b.collate(c) + b.generatedSQL(c)
 	}
 
-	return sql, nil
+	return sql
 }
 
 func nullability(c *Column, required bool) string {
@@ -486,18 +482,18 @@ func (b *Blueprint) generatedSQL(c *Column) string {
 }
 
 // defaultSQL returns the SQL of a column's default, and whether it has one.
-func (b *Blueprint) defaultSQL(c *Column) (string, bool, error) {
+func (b *Blueprint) defaultSQL(c *Column) (string, bool) {
 	if c.defaultValue == nil && c.useCurrent {
 		current := b.currentDefault(c)
-		return current, current != "", nil
+		return current, current != ""
 	}
 
 	var sql string
 	switch value := c.defaultValue.(type) {
 	case nil:
-		return "", false, nil
+		return "", false
 	case Expr:
-		return value.SQL, true, nil
+		return value.SQL, true
 	case bool:
 		sql = "'0'"
 		if value {
@@ -515,7 +511,7 @@ func (b *Blueprint) defaultSQL(c *Column) (string, bool, error) {
 		sql = "(" + sql + ")"
 	}
 
-	return sql, true, nil
+	return sql, true
 }
 
 // currentDefault returns the default that UseCurrent gives a column: the

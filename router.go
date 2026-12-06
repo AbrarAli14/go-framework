@@ -27,11 +27,9 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 	if options.Routes.API != nil {
 		apiRoutes = append(apiRoutes, options.Routes.API)
 	}
-	if len(webRoutes) > 0 {
-		group := router.Middleware(m.Web...)
-		for _, routes := range webRoutes {
-			routes(group, cfg)
-		}
+	webGroup := router.Middleware(m.Web...)
+	for _, routes := range webRoutes {
+		routes(webGroup, cfg)
 	}
 	if len(apiRoutes) > 0 {
 		prefix := "/" + strings.Trim(cmp.Or(options.Routes.APIPrefix, "/api"), "/")
@@ -60,7 +58,7 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 		for _, routes := range channelRoutes {
 			routes(channels)
 		}
-		router.Middleware(m.Web...).Post("/broadcasting/auth", channels.Authorize)
+		webGroup.Post("/broadcasting/auth", channels.Authorize)
 	}
 	mountDisks(router, cfg.Filesystems)
 	if len(packages.workflows)+len(options.Workflows) > 0 {
@@ -80,10 +78,10 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 func hiddenByHealth(router *routing.Router, health string) error {
 	var hidden []error
 	for _, route := range router.Routes() {
-		methods := strings.Join(route.Methods, "|")
-		answersGet := methods == "" || slices.Contains(route.Methods, http.MethodGet) || slices.Contains(route.Methods, http.MethodHead)
+		answersGet := len(route.Methods) == 0 || slices.Contains(route.Methods, http.MethodGet) || slices.Contains(route.Methods, http.MethodHead)
 		if route.URI == health && answersGet {
-			hidden = append(hidden, fmt.Errorf("laravel: %s %s can't be reached, since the health check answers %s: give one of them another path", cmp.Or(methods, "ANY"), health, health))
+			methods := cmp.Or(strings.Join(route.Methods, "|"), "ANY")
+			hidden = append(hidden, fmt.Errorf("laravel: %s %s can't be reached, since the health check answers %s: give one of them another path", methods, health, health))
 		}
 	}
 

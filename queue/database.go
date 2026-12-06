@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -9,10 +10,7 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-const (
-	bulkRows   = 500
-	candidates = 5
-)
+const bulkRows = 500
 
 // DatabaseDriver is a [Driver], [BulkPusher], and [Sizer] that stores queued
 // jobs in a SQL database table with columns id, queue, payload, attempts,
@@ -49,8 +47,7 @@ func (d *DatabaseDriver) Push(ctx context.Context, queue string, payload []byte,
 // immediately available on queue.
 func (d *DatabaseDriver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
 	now := scope.Now(ctx)
-	for start := 0; start < len(payloads); start += bulkRows {
-		chunk := payloads[start:min(start+bulkRows, len(payloads))]
+	for chunk := range slices.Chunk(payloads, bulkRows) {
 		rows := make([]db.Values, len(chunk))
 		for i, payload := range chunk {
 			rows[i] = d.row(queue, payload, now, now)
@@ -73,57 +70,114 @@ func available(now time.Time) func(q *db.Query) *db.Query {
 	}
 }
 
+type reservedRow struct {
+	ID       int64
+	Queue    string
+	Payload  string
+	Attempts int
+}
+
+func (d *DatabaseDriver) writer(ctx context.Context) *db.DB {
+	if d.conn != nil {
+		return d.conn
+	}
+
+	return db.From(ctx).Writer()
+}
+
 // Reserve claims the next available job from the first non-empty queue in
-// queues using an optimistic update on attempts so competing workers never
-// reserve the same job simultaneously. It returns nil with a nil error when no
-// job is available.
+// queues using FOR UPDATE SKIP LOCKED (with UPDATE ... RETURNING on PostgreSQL
+// and SQLite) so competing workers claim distinct rows without waiting on each
+// other. It returns nil with a nil error when no job is available.
 func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved, error) {
+	conn := d.writer(ctx)
 	for _, queue := range queues {
-		for {
-			now := scope.Now(ctx)
-			type jobCandidate struct {
-				ID       int64
-				Attempts int
-			}
-			// Workers look every few seconds, so the debug log shows the
-			// queries that claim a job, not every look.
-			found, err := db.Table(d.table).On(d.conn).Select("id", "attempts").Where("queue", "=", queue).WhereGroup(available(now)).
-				OrderBy("id").Limit(candidates).Get[jobCandidate](querylog.Quiet(ctx))
-			if err != nil {
-				return nil, err
-			}
-			if len(found) == 0 {
-				break
-			}
-			for _, candidate := range found {
-				job, err := d.claim(ctx, candidate.ID, candidate.Attempts, now)
-				if job != nil || err != nil {
-					return job, err
-				}
-			}
+		now := scope.Now(ctx)
+		var (
+			job Reserved
+			err error
+		)
+		switch conn.Dialect() {
+		case db.Postgres, db.SQLite:
+			job, err = d.reserveReturning(ctx, conn, queue, now)
+		default:
+			job, err = d.reserveLocked(ctx, conn, queue, now)
+		}
+		if job != nil || err != nil {
+			return job, err
 		}
 	}
 
 	return nil, nil
 }
 
-func (d *DatabaseDriver) claim(ctx context.Context, id int64, attempts int, now time.Time) (Reserved, error) {
-	claimed, err := d.attempt(id, attempts).WhereGroup(available(now)).
-		Update(ctx, db.Values{"attempts": db.Raw("attempts + 1"), "reserved_at": now})
-	if err != nil || claimed == 0 {
-		return nil, err
-	}
+func (d *DatabaseDriver) reserveReturning(ctx context.Context, conn *db.DB, queue string, now time.Time) (Reserved, error) {
+	next := db.Table(d.table).On(conn).
+		Select("id").
+		Where("queue", "=", queue).
+		WhereGroup(available(now)).
+		OrderBy("id").
+		Limit(1).
+		SkipLocked()
 
-	type claimedRow struct {
-		Queue   string
-		Payload string
-	}
-	rows, err := d.attempt(id, attempts+1).Select("queue", "payload").Get[claimedRow](ctx)
+	// Workers look every few seconds, so the debug log shows the query only
+	// when it claims a job, not every empty poll.
+	rows, err := db.Table(d.table).On(conn).
+		Select("id", "queue", "payload", "attempts").
+		Where("id", "=", next).
+		UpdateReturning[[]reservedRow](querylog.QuietWhenEmpty(ctx), db.Values{
+		"attempts":    db.Raw("attempts + 1"),
+		"reserved_at": now,
+	})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 
-	return &databaseJob{driver: d, id: id, queue: rows[0].Queue, payload: []byte(rows[0].Payload), attempts: attempts + 1}, nil
+	row := rows[0]
+
+	return &databaseJob{driver: d, id: row.ID, queue: row.Queue, payload: []byte(row.Payload), attempts: row.Attempts}, nil
+}
+
+func (d *DatabaseDriver) reserveLocked(ctx context.Context, conn *db.DB, queue string, now time.Time) (Reserved, error) {
+	quiet := querylog.Quiet(ctx)
+	tx, err := conn.Begin(quiet)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(context.WithoutCancel(quiet))
+		}
+	}()
+
+	// Workers look every few seconds, so the debug log shows the queries that
+	// claim a job, not every look.
+	rows, err := db.Table(d.table).On(tx).
+		Select("id", "queue", "payload", "attempts").
+		Where("queue", "=", queue).
+		WhereGroup(available(now)).
+		OrderBy("id").
+		Limit(1).
+		SkipLocked().
+		Get[reservedRow](quiet)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+
+	row := rows[0]
+	attempts := row.Attempts + 1
+	if _, err := db.Table(d.table).On(tx).
+		Where("id", "=", row.ID).
+		Update(ctx, db.Values{"attempts": attempts, "reserved_at": now}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(quiet); err != nil {
+		return nil, err
+	}
+	committed = true
+
+	return &databaseJob{driver: d, id: row.ID, queue: row.Queue, payload: []byte(row.Payload), attempts: attempts}, nil
 }
 
 // attempt selects the job's row as long as its attempts are attempts, so a

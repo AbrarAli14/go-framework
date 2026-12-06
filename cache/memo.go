@@ -84,7 +84,7 @@ func (c *Cache) read(ctx context.Context, key string, check func(key string, raw
 // remembers from the memo, and remembers the others. A [ManyStore] reads
 // several keys in one round trip.
 func (c *Cache) readMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
-	c = c.in(ctx)
+	c = c.Resolve(ctx)
 	var memos *Memos
 	if c.memo {
 		memos = memosOf(ctx)

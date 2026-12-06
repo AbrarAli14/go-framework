@@ -341,12 +341,10 @@ func (b *Broadcaster) bind(ctx context.Context, function string) *Broadcaster {
 	return &bound
 }
 
-// connectionName is the connection b publishes through.
 func (b *Broadcaster) connectionName() string {
 	return cmp.Or(b.via, b.app.options.Default)
 }
 
-// queued returns message as b queues it.
 func (b *Broadcaster) queued(message Message) QueuedMessage {
 	return QueuedMessage{
 		Message:         message,
@@ -373,21 +371,19 @@ func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 		return nil
 	}
 
-	name := EventName(event)
+	message := Message{Event: event, Name: EventName(event), Channels: channels, Connection: b.connectionName()}
+	if via, ok := event.(interface{ BroadcastVia() string }); ok {
+		message.Connection = via.BroadcastVia()
+	}
 	var payload any = event
 	if shaped, ok := event.(interface{ BroadcastWith() any }); ok {
 		payload = shaped.BroadcastWith()
 	}
-	connection := b.connectionName()
-	if via, ok := event.(interface{ BroadcastVia() string }); ok {
-		connection = via.BroadcastVia()
-	}
-
 	var props any
 	if live, ok := event.(interface{ BroadcastProps() any }); ok {
 		props = live.BroadcastProps()
 	}
-	message, err := b.message(ctx, connection, event, name, channels, payload, props)
+	message, err := b.prepare(ctx, message, payload, props)
 	if err != nil {
 		return err
 	}
@@ -416,7 +412,7 @@ func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 // application scope.
 func (b *Broadcaster) Send(ctx context.Context, channel Channel, name string, payload any) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.Send")
-	message, err := b.message(ctx, b.connectionName(), nil, name, []Channel{channel}, payload, nil)
+	message, err := b.prepare(ctx, Message{Name: name, Channels: []Channel{channel}, Connection: b.connectionName()}, payload, nil)
 	if err != nil {
 		return err
 	}
@@ -431,7 +427,7 @@ func (b *Broadcaster) Send(ctx context.Context, channel Channel, name string, pa
 // when ctx does not carry an application scope.
 func (b *Broadcaster) SendNow(ctx context.Context, channel Channel, name string, payload any) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.SendNow")
-	message, err := b.message(ctx, b.connectionName(), nil, name, []Channel{channel}, payload, nil)
+	message, err := b.prepare(ctx, Message{Name: name, Channels: []Channel{channel}, Connection: b.connectionName()}, payload, nil)
 	if err != nil {
 		return err
 	}
@@ -471,47 +467,39 @@ func (b *Broadcaster) enqueue(ctx context.Context, queued QueuedMessage) error {
 	return b.app.options.Enqueue(ctx, queued)
 }
 
-// message checks a broadcast and returns it as a message that leaves out
-// the socket ctx names. Non-empty props join the payload for Inertia's live
-// props.
-func (b *Broadcaster) message(ctx context.Context, connection string, event any, name string, channels []Channel, payload, props any) (Message, error) {
-	for _, channel := range channels {
+// prepare checks message and fills in its Data, the payload with any
+// non-empty Inertia props joined in, and its Socket, the one ctx excludes.
+func (b *Broadcaster) prepare(ctx context.Context, message Message, payload, props any) (Message, error) {
+	for _, channel := range message.Channels {
 		if err := channel.Validate(); err != nil {
 			return Message{}, err
 		}
 	}
-	if err := validateName(name); err != nil {
+	if err := validateName(message.Name); err != nil {
 		return Message{}, err
 	}
 	// Sorted keys keep a map payload the same on every run.
 	data, err := json.Marshal(payload, json.Deterministic(true))
 	if err != nil {
-		return Message{}, fmt.Errorf("broadcast: the payload of %s doesn't encode as JSON: %w", name, err)
+		return Message{}, fmt.Errorf("broadcast: the payload of %s doesn't encode as JSON: %w", message.Name, err)
 	}
 	if len(data) == 0 || data[0] != '{' {
-		return Message{}, fmt.Errorf("broadcast: the payload of %s must be a JSON object, not %s", name, data)
+		return Message{}, fmt.Errorf("broadcast: the payload of %s must be a JSON object, not %s", message.Name, data)
 	}
 	if props != nil {
-		if data, err = withProps(name, data, props); err != nil {
+		if data, err = withProps(message.Name, data, props); err != nil {
 			return Message{}, err
 		}
 	}
-	socket, err := exceptedSocket(ctx)
-	if err != nil {
+	if message.Socket, err = exceptedSocket(ctx); err != nil {
 		return Message{}, err
 	}
-	if _, err := b.connection(connection); err != nil {
+	if _, err := b.connection(message.Connection); err != nil {
 		return Message{}, err
 	}
+	message.Data = data
 
-	return Message{
-		Event:      event,
-		Name:       name,
-		Channels:   channels,
-		Data:       data,
-		Socket:     socket,
-		Connection: connection,
-	}, nil
+	return message, nil
 }
 
 func (b *Broadcaster) connection(name string) (Connection, error) {
@@ -532,7 +520,12 @@ func EventName(event Event) string {
 		return named.BroadcastAs()
 	}
 
-	return typeName(event)
+	t := reflect.TypeOf(event)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t.Name()
 }
 
 // inertiaKey is the payload key that holds the values of Inertia's live
@@ -571,17 +564,6 @@ func withProps(name string, data jsontext.Value, props any) (jsontext.Value, err
 	combined = append(combined, encoded...)
 
 	return append(combined, "}}"...), nil
-}
-
-// typeName is the name of event's type, without its package, as in
-// OrderShipped.
-func typeName(event any) string {
-	t := reflect.TypeOf(event)
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-
-	return t.Name()
 }
 
 func validateName(name string) error {

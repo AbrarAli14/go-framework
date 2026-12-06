@@ -111,7 +111,15 @@ func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 
-	client := &Client{Client: webtest.New(t, waitingHandler{t, app}), t: t, cfg: app.Config(), sessions: sessions, app: app, reported: reported, faker: fakerFor(t, app)}
+	client := &Client{
+		Client:   webtest.New(t, waitingHandler{t, app}),
+		t:        t,
+		cfg:      app.Config(),
+		sessions: sessions,
+		app:      app,
+		reported: reported,
+		faker:    fakerFor(t, app),
+	}
 	if seeds != nil && seeds.once != nil && !seededOnce {
 		client.Seed(seeds.once.names...)
 	}

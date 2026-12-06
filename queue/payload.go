@@ -93,18 +93,18 @@ func newPayload(ctx context.Context, job encoded) *payload {
 	}
 }
 
-// carry records what ctx carries into the job: the trace context of its
-// span and its log values.
-func (p *payload) carry(ctx context.Context) error {
+// marshal records ctx's trace context and log values into p and encodes p as
+// JSON.
+func (p *payload) marshal(ctx context.Context) ([]byte, error) {
 	p.Trace = telemetry.Carrier(ctx)
 
 	var err error
 	p.Context, p.HiddenContext, err = values.Encode(ctx)
 	if err != nil {
-		return fmt.Errorf("queue: the job %s couldn't carry its context: %w", p.Job, err)
+		return nil, fmt.Errorf("queue: the job %s couldn't carry its context: %w", p.Job, err)
 	}
 
-	return nil
+	return p.encode()
 }
 
 // restore returns ctx with the log values that the job was dispatched

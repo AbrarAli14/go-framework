@@ -256,7 +256,6 @@ func (d *DatabaseStore) pair(ctx context.Context, feature, scope string) *db.Que
 	return d.query(ctx).Where("name", "=", feature).Where("scope", "=", scope)
 }
 
-// row returns the row that stores value for feature and scope.
 func row(ctx context.Context, feature, scope string, value []byte) db.Values {
 	now := appscope.Now(ctx)
 

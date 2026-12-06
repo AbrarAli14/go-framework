@@ -105,12 +105,13 @@ func WithoutLogged(ctx context.Context, keys ...string) context.Context {
 // a job's does, so an int added in a request reads as an int64 there too.
 func Hidden[T any](ctx context.Context, key string) (T, bool) {
 	var zero T
-	at := slices.IndexFunc(from(ctx).hidden, func(h hiddenValue) bool { return h.key == key })
+	hidden := from(ctx).hidden
+	at := slices.IndexFunc(hidden, func(h hiddenValue) bool { return h.key == key })
 	if at < 0 {
 		return zero, false
 	}
 
-	value := from(ctx).hidden[at].value
+	value := hidden[at].value
 	raw, isEncoded := value.(encoded)
 	if !isEncoded {
 		if value, ok := value.(T); ok {

@@ -292,25 +292,21 @@ func TestQueryIntoKeepsDefaults(t *testing.T) {
 	})
 
 	t.Run("preserves nested struct defaults when partially sent", func(t *testing.T) {
-		// Case 1: ?range[max]=10 with Different(&r.Min) when Min defaults to 10 resets range.
-		cDiff := client(t, func(r *web.Request) *web.Response {
-			s := nestedQuerySearch{Range: nestedQueryRangeDiff{Min: 10, Max: 20}, Limit: 5}
-			if err := r.QueryInto(&s); err != nil {
-				return web.Fail(err)
-			}
-			return web.JSON(s)
-		}).WithHeader("Accept", "application/json")
+		// ?range[max]=10 with Different(&r.Min) when Min defaults to 10 resets range.
+		cDiff := queryClient(t, func() nestedQuerySearch {
+			return nestedQuerySearch{Range: nestedQueryRangeDiff{Min: 10, Max: 20}, Limit: 5}
+		})
 
 		assertRequests(t, cDiff, []requestCase{
 			{query: "/?range[max]=10&limit=5", status: http.StatusOK, want: map[string]any{
 				"range": map[string]any{"min": 10, "max": 20},
 				"limit": 5,
 			}},
-			// Case 2: ?range[max]=30&limit=10 with Different(&s.Range.Min) fails 400.
+			// ?range[max]=30&limit=10 with Different(&s.Range.Min) fails 400.
 			{query: "/?range[max]=30&limit=10", status: http.StatusBadRequest, path: "errors.limit", want: []string{"The limit field and range.min must be different."}},
 		})
 
-		// Case 3: ?range[max]=25 with GTE(&r.Min) passes with Min=10, Max=25; ?range[max]=5 resets.
+		// ?range[max]=25 with GTE(&r.Min) passes with Min=10, Max=25; ?range[max]=5 resets.
 		cGTE := queryClient(t, func() nestedQuerySearchGTE {
 			return nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
 		})
@@ -974,15 +970,10 @@ func (q *boundedPaginatedStrictQuery) Rules() validation.Rules {
 // TestQueryIntoChecksRulesAgainstDefaults checks that dropping a rejected parameter never leaves a combination of submitted values and defaults that the rules reject.
 func TestQueryIntoChecksRulesAgainstDefaults(t *testing.T) {
 	t.Run("prevents cross field and conditional fallback bypasses", func(t *testing.T) {
-		// Bug A (strict): ?limit=999999&offset=500 fails limit; dropping limit breaks
-		// offset's LTE(&f.Limit) and offset is required, so QueryInto must fail 400.
-		cStrict := client(t, func(r *web.Request) *web.Response {
-			q := paginatedStrictQuery{Limit: 10}
-			if err := r.QueryInto(&q); err != nil {
-				return web.Fail(err)
-			}
-			return web.JSON(q)
-		}).WithHeader("Accept", "application/json")
+		// Dropping invalid limit breaks required offset's LTE(&f.Limit), so QueryInto fails 400.
+		cStrict := queryClient(t, func() paginatedStrictQuery {
+			return paginatedStrictQuery{Limit: 10}
+		})
 
 		assertRequests(t, cStrict, []requestCase{
 			{query: "/?limit=999999&offset=500", status: http.StatusBadRequest, path: "errors", want: map[string][]string{
@@ -992,8 +983,7 @@ func TestQueryIntoChecksRulesAgainstDefaults(t *testing.T) {
 			{query: "/?limit=50&offset=25", status: http.StatusOK, want: map[string]any{"limit": 50, "offset": 25}},
 		})
 
-		// Bug A (optional): when offset is optional, dropping invalid limit also
-		// drops inconsistent offset back to its default instead of returning Limit: 10, Offset: 500.
+		// When offset is optional, dropping invalid limit also drops inconsistent offset back to its default.
 		cOpt := queryClient(t, func() paginatedOptionalQuery {
 			return paginatedOptionalQuery{Limit: 10}
 		})
@@ -1002,7 +992,7 @@ func TestQueryIntoChecksRulesAgainstDefaults(t *testing.T) {
 			AssertOK().
 			AssertJSON(map[string]any{"limit": 10, "offset": 0})
 
-		// Bug B: ?mode=bogus resets Mode to default "strict", which makes Q required -> 400.
+		// ?mode=bogus resets Mode to default "strict", which makes Q required and fails 400.
 		cMode := queryClient(t, func() strictModeQuery {
 			return strictModeQuery{Mode: "strict"}
 		})
@@ -1012,8 +1002,7 @@ func TestQueryIntoChecksRulesAgainstDefaults(t *testing.T) {
 			{query: "/?mode=bogus&q=hello", status: http.StatusOK, want: map[string]any{"mode": "strict", "q": "hello"}},
 		})
 
-		// Bug C: nested struct's Rules() sees reset default Filter (Kind: "private")
-		// rather than attacker's bound Kind: "bogus" during re-validation -> 400.
+		// Nested struct's Rules() sees reset default Filter (Kind: "private") during re-validation and fails 400.
 		cNested := queryClient(t, func() nestedFilterQuery {
 			return nestedFilterQuery{Filter: nestedQueryFilter{Kind: "private"}}
 		})

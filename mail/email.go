@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"mime"
@@ -101,7 +102,6 @@ type encodedOption struct {
 
 func (o encodedOption) TransportOption() string { return o.name }
 
-// emailJSON is an email as JSON holds it.
 type emailJSON struct {
 	ID          string            `json:"id"`
 	Mailable    string            `json:"mailable,omitzero"`
@@ -135,12 +135,15 @@ func (e *Email) MarshalJSON() ([]byte, error) {
 		Headers: e.Headers, Tags: e.Tags,
 	}
 	for _, option := range e.Options {
-		value, err := json.Marshal(option)
+		var value jsontext.Value
 		if encoded, ok := option.(encodedOption); ok {
-			value, err = encoded.value, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("mail: couldn't encode the transport option %s: %w", option.TransportOption(), err)
+			value = encoded.value
+		} else {
+			data, err := json.Marshal(option)
+			if err != nil {
+				return nil, fmt.Errorf("mail: couldn't encode the transport option %s: %w", option.TransportOption(), err)
+			}
+			value = data
 		}
 		w.Options = append(w.Options, optionJSON{Name: option.TransportOption(), Value: value})
 	}
@@ -191,7 +194,14 @@ func contains(addresses []Address, email string) bool {
 	return slices.ContainsFunc(addresses, func(a Address) bool { return strings.EqualFold(a.Email, email) })
 }
 
-// MIME encodes e as an RFC 5322 message for raw transports such as Amazon SES. The generated headers omit Bcc so the transport supplies BCC
+func (e *Email) recipients() int {
+	return len(e.To) + len(e.CC) + len(e.BCC)
+}
+
+var errNoRecipients = errors.New("mail: the email has no recipients: add them with To, or in the message")
+
+// MIME encodes e as an RFC 5322 message for raw transports such as Amazon
+// SES. The generated headers omit Bcc so the transport supplies BCC
 // recipients in its envelope.
 //
 // Inline images are wrapped in a multipart/related container alongside the
@@ -265,23 +275,20 @@ func (e *Email) MIME(ctx context.Context) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// part is a MIME part: its headers and its encoded body.
 type part struct {
 	header textproto.MIMEHeader
 	body   []byte
 }
 
 func (e *Email) alternative() part {
-	text := textPart("text/plain", e.Text)
-	html := textPart("text/html", e.HTML)
 	switch {
 	case e.HTML == "":
-		return text
+		return textPart("text/plain", e.Text)
 	case e.Text == "":
-		return html
+		return textPart("text/html", e.HTML)
 	}
 
-	return multipartOf("alternative", []part{text, html})
+	return multipartOf("alternative", []part{textPart("text/plain", e.Text), textPart("text/html", e.HTML)})
 }
 
 func textPart(contentType, text string) part {
@@ -315,11 +322,14 @@ func file(attachment Attachment, data []byte, disposition string) part {
 
 	encoded := base64.StdEncoding.EncodeToString(data)
 	var body bytes.Buffer
+	body.Grow(len(encoded) + 2*(len(encoded)/76+1))
 	for len(encoded) > 76 {
-		body.WriteString(encoded[:76] + "\r\n")
+		body.WriteString(encoded[:76])
+		body.WriteString("\r\n")
 		encoded = encoded[76:]
 	}
-	body.WriteString(encoded + "\r\n")
+	body.WriteString(encoded)
+	body.WriteString("\r\n")
 
 	return part{header: header, body: body.Bytes()}
 }

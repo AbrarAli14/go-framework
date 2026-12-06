@@ -26,7 +26,6 @@ type ContextElement interface {
 	contextElement() any
 }
 
-// text is a text object in Slack's JSON.
 type text struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
@@ -375,24 +374,18 @@ func (s ConversationsSelect) element() any {
 }
 
 // picker is a menu of the workspace's users or conversations in Slack's
-// JSON. It has no value of its own, so its action ID holds the action.
+// JSON.
 func picker(kind, placeholder string, action Action) any {
 	menu := struct {
 		Type        string `json:"type"`
 		ActionID    string `json:"action_id"`
 		Placeholder *text  `json:"placeholder,omitzero"`
-	}{Type: kind, ActionID: pickerID(action)}
+	}{Type: kind, ActionID: encode(action).pickerID()}
 	if placeholder != "" {
 		menu.Placeholder = plain(placeholder)
 	}
 
 	return menu
-}
-
-func pickerID(action Action) string {
-	encoded := encode(action)
-
-	return encoded.name + "#" + encoded.json
 }
 
 // Confirm defines the confirmation dialog shown before a [Button] triggers its
@@ -412,18 +405,7 @@ type Confirm struct {
 }
 
 func (c *Confirm) labels() (title, confirm, deny string) {
-	title, confirm, deny = c.Title, c.Confirm, c.Deny
-	if title == "" {
-		title = "Are you sure?"
-	}
-	if confirm == "" {
-		confirm = "Confirm"
-	}
-	if deny == "" {
-		deny = "Cancel"
-	}
-
-	return title, confirm, deny
+	return cmp.Or(c.Title, "Are you sure?"), cmp.Or(c.Confirm, "Confirm"), cmp.Or(c.Deny, "Cancel")
 }
 
 func (c *Confirm) wire() any {

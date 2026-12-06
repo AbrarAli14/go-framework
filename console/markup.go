@@ -163,13 +163,13 @@ func (s style) with(tag string) (style, bool) {
 		case "options":
 			options := []int{}
 			for option := range strings.SplitSeq(value, ",") {
-				code, ok := map[string]int{"bold": 1, "underscore": 4, "blink": 5, "reverse": 7, "conceal": 8}[option]
+				code, ok := markupOptions[option]
 				if !ok {
 					return s, false
 				}
 				options = append(options, code)
 			}
-			s.options = append(append([]int(nil), s.options...), options...)
+			s.options = slices.Concat(s.options, options)
 		default:
 			return s, false
 		}
@@ -198,6 +198,15 @@ func (s style) paint(text string, colors terminal.Colors) string {
 	return b.String() + text + "\x1b[0m"
 }
 
+// markupOptions maps each markup option name to its SGR code.
+var markupOptions = map[string]int{
+	"bold":       1,
+	"underscore": 4,
+	"blink":      5,
+	"reverse":    7,
+	"conceal":    8,
+}
+
 // ansiNames are the 16 ANSI colors' names, in order.
 var ansiNames = []string{
 	"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
@@ -221,7 +230,7 @@ func parseColor(value string) (color, bool) {
 			return color{}, false
 		}
 
-		return color{ansi: -1, rgb: [3]uint8{uint8(n >> 16), uint8(n >> 8), uint8(n)}}, true
+		return rgb(uint32(n)), true
 	}
 
 	dash := strings.LastIndexByte(value, '-')
@@ -233,9 +242,13 @@ func parseColor(value string) (color, bool) {
 	if !known || at < 0 {
 		return color{}, false
 	}
-	n := values[at]
 
-	return color{ansi: -1, rgb: [3]uint8{uint8(n >> 16), uint8(n >> 8), uint8(n)}}, true
+	return rgb(values[at]), true
+}
+
+// rgb returns the color of a hex value, such as 0xff8800.
+func rgb(n uint32) color {
+	return color{ansi: -1, rgb: [3]uint8{uint8(n >> 16), uint8(n >> 8), uint8(n)}}
 }
 
 // sgr returns the escape sequence that selects the color for the text, or

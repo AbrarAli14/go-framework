@@ -74,18 +74,7 @@ func forTarget(target any, fields ...FieldRules) Rules {
 		}
 		ptr, list, label, invalid := entry.FieldSpec()
 		info := lookup.lookup(ptr)
-		if label != "" {
-			if rs.labels == nil {
-				rs.labels = map[string]string{}
-			}
-			rs.labels[info.path] = label
-		}
-		if invalid != "" {
-			if rs.invalid == nil {
-				rs.invalid = map[string]string{}
-			}
-			rs.invalid[info.path] = invalid
-		}
+		rs.describe(info.path, label, invalid)
 		addFieldRules(&rs, &lookup, info.path, info.typ, list)
 	}
 
@@ -108,18 +97,7 @@ func addFieldRules(rs *Rules, idx *fastFieldLookup, path string, fieldType refle
 			elemType := elementType(idx.tIdx.root, path, fieldType)
 			itemPath := path + ".*"
 			itemRules, label, invalid := each.EachSpec()
-			if label != "" {
-				if rs.labels == nil {
-					rs.labels = map[string]string{}
-				}
-				rs.labels[itemPath] = label
-			}
-			if invalid != "" {
-				if rs.invalid == nil {
-					rs.invalid = map[string]string{}
-				}
-				rs.invalid[itemPath] = invalid
-			}
+			rs.describe(itemPath, label, invalid)
 			addFieldRules(rs, idx, itemPath, elemType, itemRules)
 			dest = nil
 			continue
@@ -133,6 +111,21 @@ func addFieldRules(rs *Rules, idx *fastFieldLookup, path string, fieldType refle
 			dest = rs.fieldRulesPtr(path, len(list))
 		}
 		*dest = append(*dest, r)
+	}
+}
+
+func (rs *Rules) describe(path, label, invalid string) {
+	if label != "" {
+		if rs.labels == nil {
+			rs.labels = map[string]string{}
+		}
+		rs.labels[path] = label
+	}
+	if invalid != "" {
+		if rs.invalid == nil {
+			rs.invalid = map[string]string{}
+		}
+		rs.invalid[path] = invalid
 	}
 }
 
@@ -202,7 +195,7 @@ func (idx *typeFieldIndex) walkType(t reflect.Type, baseOffset uintptr, prefix, 
 		totalOff := baseOffset + off
 		path := join(prefix, f.Name)
 		ambiguousName := ambiguousParent
-		if strings.Contains(f.Name, ".") || f.Name == "*" {
+		if hasPathSyntax(f.Name) {
 			ambiguousName = f.Name
 		}
 		key := offsetKey{offset: totalOff, typ: f.Type}
@@ -218,16 +211,18 @@ func (idx *typeFieldIndex) walkType(t reflect.Type, baseOffset uintptr, prefix, 
 	}
 }
 
+func hasPathSyntax(name string) bool {
+	return strings.Contains(name, ".") || name == "*"
+}
+
 // fieldOffset computes the byte offset of index from struct type t, reporting
 // ptrEmbed=true if any intermediate step crosses an embedded pointer.
 func fieldOffset(t reflect.Type, index []int) (uintptr, bool) {
 	var off uintptr
 	cur := t
 	for i, x := range index {
-		if i > 0 {
-			if cur.Kind() == reflect.Pointer {
-				return 0, true
-			}
+		if i > 0 && cur.Kind() == reflect.Pointer {
+			return 0, true
 		}
 		sf := cur.Field(x)
 		off += sf.Offset
@@ -325,7 +320,7 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) 
 		}
 		path := join(prefix, f.Name)
 		ambiguousName := ambiguousParent
-		if strings.Contains(f.Name, ".") || f.Name == "*" {
+		if hasPathSyntax(f.Name) {
 			ambiguousName = f.Name
 		}
 		key := fieldKey{addr: fv.UnsafeAddr(), typ: f.Type}
@@ -404,29 +399,4 @@ func (idx *fieldIndex) lookup(ptr any) fieldInfo {
 	}
 
 	panic(fmt.Sprintf("validation: field pointer of type %T does not point to a field of %s (pass pointers to fields of the struct given to validation.For)", ptr, idx.root))
-}
-
-// matchesScopedPattern reports whether concrete path segments match a rule's
-// concrete base followed by its dot-separated pattern (where "*" matches any
-// single segment).
-func matchesScopedPattern(base []string, pattern string, segments []string) bool {
-	var patSegs []string
-	if pattern != "" {
-		patSegs = strings.Split(pattern, ".")
-	}
-	if len(base)+len(patSegs) != len(segments) {
-		return false
-	}
-	for i, b := range base {
-		if b != segments[i] {
-			return false
-		}
-	}
-	for i, p := range patSegs {
-		if p != "*" && p != segments[len(base)+i] {
-			return false
-		}
-	}
-
-	return true
 }

@@ -85,7 +85,7 @@ func (p *pool) next(batch []*outbox) []*outbox {
 	clear(waiting[:n])
 	p.head += n
 	// Move what's left to the front once the taken outboxes fill half the
-	// queue, so it doesn't grow while it never empties...
+	// queue, so it doesn't grow while it never empties.
 	if p.head > len(p.ready)/2 {
 		p.ready = p.ready[:copy(p.ready, p.ready[p.head:])]
 		p.head = 0

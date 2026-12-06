@@ -35,6 +35,10 @@ type Builder[T any] struct {
 	// unioned reports whether the query has a union, whose order names the
 	// columns without the table.
 	unioned bool
+	// nonInline reports whether the query has clauses (joins, distinct, group
+	// by, having, union, or row locks) that prevent folding aggregate subqueries
+	// into its SELECT list.
+	nonInline bool
 }
 
 // Query starts a new [Builder] for model type T:
@@ -83,6 +87,13 @@ func (b *Builder[T]) with(q *db.Query) *Builder[T] {
 	c.query = q
 
 	return &c
+}
+
+func (b *Builder[T]) withNonInline(q *db.Query) *Builder[T] {
+	c := b.with(q)
+	c.nonInline = true
+
+	return c
 }
 
 // Where adds a WHERE condition, such as Where("votes", ">", 100), as
@@ -323,18 +334,18 @@ func (b *Builder[T]) OrWhereRaw(sql string, args ...any) *Builder[T] {
 // Join adds an INNER JOIN to table, such as
 // Join("users", "users.id", "=", "user_id").
 func (b *Builder[T]) Join(table, first, operator, second string) *Builder[T] {
-	return b.with(b.query.Join(table, b.schema.column(first), operator, b.schema.column(second)))
+	return b.withNonInline(b.query.Join(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
 // LeftJoin adds a LEFT JOIN to table.
 func (b *Builder[T]) LeftJoin(table, first, operator, second string) *Builder[T] {
-	return b.with(b.query.LeftJoin(table, b.schema.column(first), operator, b.schema.column(second)))
+	return b.withNonInline(b.query.LeftJoin(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
 // Distinct returns each matching model at most once, which is useful when a
 // join matches the same model row multiple times.
 func (b *Builder[T]) Distinct() *Builder[T] {
-	return b.with(b.query.Distinct())
+	return b.withNonInline(b.query.Distinct())
 }
 
 // GroupBy groups rows by columns, typically paired with [Builder.Having] or
@@ -350,13 +361,13 @@ func (b *Builder[T]) GroupBy(columns ...string) *Builder[T] {
 		checked[i] = b.schema.column(column)
 	}
 
-	return b.with(b.query.GroupBy(checked...))
+	return b.withNonInline(b.query.GroupBy(checked...))
 }
 
 // HavingRaw adds a raw SQL HAVING condition on grouped rows. Column names
 // inside sql are not checked against T.
 func (b *Builder[T]) HavingRaw(sql string, args ...any) *Builder[T] {
-	return b.with(b.query.HavingRaw(sql, args...))
+	return b.withNonInline(b.query.HavingRaw(sql, args...))
 }
 
 // Union combines this query with other and removes duplicate rows, as
@@ -368,7 +379,7 @@ func (b *Builder[T]) HavingRaw(sql string, args ...any) *Builder[T] {
 // Because UNION compares full rows, PostgreSQL requires jsonb rather than json
 // columns on models used with Union.
 func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
-	c := b.with(b.query.Union(other.query))
+	c := b.withNonInline(b.query.Union(other.query))
 	c.unioned = true
 
 	return c
@@ -376,7 +387,7 @@ func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
 
 // UnionAll combines this query with other while keeping duplicate rows.
 func (b *Builder[T]) UnionAll(other *Builder[T]) *Builder[T] {
-	c := b.with(b.query.UnionAll(other.query))
+	c := b.withNonInline(b.query.UnionAll(other.query))
 	c.unioned = true
 
 	return c
@@ -456,13 +467,13 @@ func (b *Builder[T]) LimitPer(column string) *Builder[T] {
 // LockForUpdate acquires an exclusive row lock (FOR UPDATE) on selected rows
 // until the current transaction ends, as described by [db.Query.LockForUpdate].
 func (b *Builder[T]) LockForUpdate() *Builder[T] {
-	return b.with(b.query.LockForUpdate())
+	return b.withNonInline(b.query.LockForUpdate())
 }
 
 // SharedLock acquires a shared row lock on selected rows until the current
 // transaction ends, preventing concurrent updates.
 func (b *Builder[T]) SharedLock() *Builder[T] {
-	return b.with(b.query.SharedLock())
+	return b.withNonInline(b.query.SharedLock())
 }
 
 // SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
@@ -542,12 +553,23 @@ func (b *Builder[T]) ToSQL(ctx context.Context) (string, []any, error) {
 // an empty non-nil slice so JSON encoding produces [].
 func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	ctx = b.context(ctx)
-	models, err := b.get(ctx, b.query)
-	if err != nil || len(models) == 0 || (len(b.loading.loads) == 0 && len(b.loading.aggregates) == 0) {
+	q, inlined, remaining := b.prepareAggregates(ctx, b.query)
+	models, err := b.read(ctx, q, inlined)
+	if err != nil || len(models) == 0 || remaining.empty() {
 		return models, err
 	}
 
-	return models, b.loadAll(ctx, models)
+	return models, b.schema.load(ctx, elems(reflect.ValueOf(models)), remaining)
+}
+
+// read reads q's rows as models, with the aggregates that prepareAggregates
+// inlined into q.
+func (b *Builder[T]) read(ctx context.Context, q *db.Query, inlined []inlinedAggregate) ([]T, error) {
+	if len(inlined) > 0 {
+		return b.getInlined(ctx, q, inlined)
+	}
+
+	return b.get(ctx, q)
 }
 
 // get reads q's rows as models, without loading relationships. The rows of
@@ -606,35 +628,30 @@ func (b *Builder[T]) Sole(ctx context.Context) (T, error) {
 // one is a [*db.MultipleRowsError].
 func (b *Builder[T]) one(ctx context.Context, limit int) (T, error) {
 	ctx = b.context(ctx)
+	q, inlined, remaining := b.prepareAggregates(ctx, b.query)
 	var m T
-	if limit == 1 && b.schema.join == nil {
+	if limit == 1 && b.schema.join == nil && len(inlined) == 0 {
 		var err error
-		m, err = b.query.First[T](ctx)
-		if err != nil {
+		if m, err = q.First[T](ctx); err != nil {
 			return m, err
 		}
-		if len(b.loading.loads) == 0 && len(b.loading.aggregates) == 0 {
-			return m, nil
+	} else {
+		models, err := b.read(ctx, q.Limit(limit), inlined)
+		switch {
+		case err != nil:
+			return m, err
+		case len(models) == 0:
+			return m, &db.NotFoundError{Table: b.schema.table}
+		case len(models) > 1:
+			return m, &db.MultipleRowsError{Table: b.schema.table}
 		}
-
-		return m, b.load(ctx, []reflect.Value{reflect.ValueOf(&m).Elem()})
+		m = models[0]
 	}
-
-	models, err := b.get(ctx, b.query.Limit(limit))
-	switch {
-	case err != nil:
-		return m, err
-	case len(models) == 0:
-		return m, &db.NotFoundError{Table: b.schema.table}
-	case len(models) > 1:
-		return m, &db.MultipleRowsError{Table: b.schema.table}
-	}
-	m = models[0]
-	if len(b.loading.loads) == 0 && len(b.loading.aggregates) == 0 {
+	if remaining.empty() {
 		return m, nil
 	}
 
-	return m, b.load(ctx, []reflect.Value{reflect.ValueOf(&m).Elem()})
+	return m, b.schema.load(ctx, values(&m), remaining)
 }
 
 // Count returns the number of matching models.

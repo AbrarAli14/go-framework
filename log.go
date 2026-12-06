@@ -11,14 +11,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"go.opentelemetry.io/otel/attribute"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/cloud"
@@ -50,7 +46,7 @@ func newLogger(cfg *config.Config) (*slog.Logger, io.Closer, error) {
 		case listed[channel.Name]:
 			errs = append(errs, fmt.Errorf("log: the %s channel is listed twice", channel.Name))
 		case channel.Name == "laravel-cloud-socket":
-			// The channel writes JSON whatever the configured format...
+			// The channel writes JSON whatever the configured format.
 			outputs.cloud = newCloudWriter(cfg.Cloud.Socket)
 			jsonHandlers = append(jsonHandlers, channelLevels(cfg, channel, newJSONHandler(outputs.cloud, minLevel(cfg, channel))))
 		case format != "text" && format != "json":
@@ -160,21 +156,20 @@ type spanEvents struct {
 
 	base      slog.Leveler
 	overrides map[string]slog.Level
-	group     string
-	attrs     []attribute.KeyValue
+	events    telemetry.LogEvents
 }
 
 func (h spanEvents) Handle(ctx context.Context, record slog.Record) error {
 	if len(h.overrides) == 0 || record.Level >= packageLevel(record.PC, h.base, h.overrides) {
-		ctx = telemetry.AddLogEvent(ctx, record, h.group, h.attrs)
+		ctx = h.events.Add(ctx, record)
 	}
 
 	return h.Handler.Handle(ctx, record)
 }
 
 func (h spanEvents) WithAttrs(attrs []slog.Attr) slog.Handler {
-	h.attrs = append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...)
 	h.Handler = h.Handler.WithAttrs(attrs)
+	h.events = h.events.WithAttrs(attrs)
 
 	return h
 }
@@ -184,12 +179,11 @@ func (h spanEvents) WithGroup(name string) slog.Handler {
 		return h
 	}
 	h.Handler = h.Handler.WithGroup(name)
-	h.group = telemetry.JoinGroup(h.group, name)
+	h.events = h.events.WithGroup(name)
 
 	return h
 }
 
-// channelLevel returns the channel's own level, or else the configured one.
 func channelLevel(cfg *config.Config, channel config.LogChannel) slog.Leveler {
 	return cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level)
 }
@@ -300,7 +294,7 @@ func (w *cloudWriter) run() {
 }
 
 func (w *cloudWriter) Write(p []byte) (int, error) {
-	// slog.JSONHandler reuses p after Write returns, so copy before queuing...
+	// slog.JSONHandler reuses p after Write returns, so the queue holds a copy.
 	line := bytes.Clone(p)
 
 	w.mu.Lock()
@@ -415,10 +409,24 @@ type requestLines struct {
 	colors terminal.Colors
 }
 
+var requestStatusTones = map[int64]terminal.Tone{
+	2: terminal.Success,
+	3: terminal.Info,
+	4: terminal.Warning,
+	5: terminal.Error,
+}
+
 func (h requestLines) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level > slog.LevelInfo {
+		return h.Handler.Handle(ctx, record)
+	}
+
 	// The message is METHOD PATH STATUS, and a path may hold spaces.
 	method, rest, _ := strings.Cut(record.Message, " ")
 	path := rest[:max(strings.LastIndexByte(rest, ' '), 0)]
+	if path == "" {
+		return h.Handler.Handle(ctx, record)
+	}
 
 	status, duration := int64(0), -1.0
 	record.Attrs(func(attr slog.Attr) bool {
@@ -431,11 +439,11 @@ func (h requestLines) Handle(ctx context.Context, record slog.Record) error {
 
 		return true
 	})
-	if record.Level > slog.LevelInfo || status == 0 || duration < 0 || path == "" {
+	if status == 0 || duration < 0 {
 		return h.Handler.Handle(ctx, record)
 	}
 
-	tone := map[int64]terminal.Tone{2: terminal.Success, 3: terminal.Info, 4: terminal.Warning, 5: terminal.Error}[status/100]
+	tone := requestStatusTones[status/100]
 	elapsed := terminal.Elapsed(time.Duration(duration * float64(time.Millisecond)))
 	line := fmt.Sprintf("%s %s  %s  %s\n",
 		terminal.Accent.Paint(fmt.Sprintf("%-7s", method), h.colors),
@@ -507,11 +515,7 @@ func (h packageLevels) WithGroup(name string) slog.Handler {
 // specific override for the caller's package, by full import path or
 // trailing path segments (such as "sms" or "app/orders"), or else base.
 func packageLevel(pc uintptr, base slog.Leveler, overrides map[string]slog.Level) slog.Level {
-	if pc == 0 {
-		return base.Level()
-	}
-	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
-	pkg := telemetry.Package(frame.Function)
+	pkg := telemetry.CallerPackage(pc)
 	if pkg == "" {
 		return base.Level()
 	}

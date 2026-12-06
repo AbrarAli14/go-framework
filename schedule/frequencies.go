@@ -20,10 +20,10 @@ func (t *Task) set(field int, value string) *Task {
 	return t
 }
 
-func list(values []int) string {
+func list[T ~int](values ...T) string {
 	text := make([]string, len(values))
 	for i, v := range values {
-		text[i] = strconv.Itoa(v)
+		text[i] = strconv.Itoa(int(v))
 	}
 
 	return strings.Join(text, ",")
@@ -35,9 +35,9 @@ func list(values []int) string {
 // month. When both day-of-month and day-of-week are restricted, the task runs
 // on any day matching either field.
 func (t *Task) Cron(expression string) *Task {
-	fields := strings.Fields(expression)
-	if len(fields) != 5 {
-		return t.fail("the cron expression %q needs five fields, such as */5 8-17 * * MON-FRI", expression)
+	fields, err := splitFields(expression)
+	if err != nil {
+		return t.fail("%v", err)
 	}
 	copy(t.fields[:], fields)
 
@@ -146,7 +146,7 @@ func (t *Task) TwiceDaily(first, second int) *Task { return t.TwiceDailyAt(first
 
 // TwiceDailyAt runs the task every day at the two given hours and minute.
 func (t *Task) TwiceDailyAt(first, second, minute int) *Task {
-	return t.set(minuteField, strconv.Itoa(minute)).set(hourField, list([]int{first, second}))
+	return t.set(minuteField, strconv.Itoa(minute)).set(hourField, list(first, second))
 }
 
 // Weekly runs the task every Sunday at midnight.
@@ -158,12 +158,7 @@ func (t *Task) WeeklyOn(day time.Weekday, at string) *Task { return t.Days(day).
 
 // Days restricts the task to run only on the given days of the week.
 func (t *Task) Days(days ...time.Weekday) *Task {
-	values := make([]int, len(days))
-	for i, day := range days {
-		values[i] = int(day)
-	}
-
-	return t.set(weekdayField, list(values))
+	return t.set(weekdayField, list(days...))
 }
 
 // Weekdays restricts the task to run only from Monday through Friday.
@@ -205,7 +200,7 @@ func (t *Task) MonthlyOn(day int, at string) *Task {
 // DaysOfMonth runs the task at midnight on the given days of every month, from
 // 1 to 31. Chain [Task.At] to run at a different time of day.
 func (t *Task) DaysOfMonth(days ...int) *Task {
-	return t.Daily().set(dayField, list(days))
+	return t.Daily().set(dayField, list(days...))
 }
 
 // TwiceMonthly runs the task on two days of every month at a 24-hour time such

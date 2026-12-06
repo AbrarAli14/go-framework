@@ -77,6 +77,8 @@ func TestFormattingFunctions(t *testing.T) {
 		{"round to a whole number", `{{round .}}`, 2.5, "3"},
 		{"round away from zero", `{{. | round 1}}`, -2.25, "-2.3"},
 		{"round an integer", `{{round 2 .}}`, 7, "7"},
+		{"round drops the sign of what rounds to zero", `{{round .}}`, -0.4, "0"},
+		{"round drops the sign of what rounds to zero with decimals", `{{round 1 .}}`, -0.04, "0"},
 	}
 	for _, test := range tests {
 		got, err := render(t, false, test.source, test.data)

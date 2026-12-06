@@ -9,7 +9,6 @@ import (
 	"go.laravel.com/validation/rule"
 )
 
-// TestRulesCheckEveryItem checks that list rules reach every item of fixed-size arrays and skip items under a value that failed to bind.
 func TestRulesCheckEveryItem(t *testing.T) {
 	t.Run("fixed array field items expands unsubmitted slots", func(t *testing.T) {
 		type form struct {
@@ -57,7 +56,6 @@ func TestRulesCheckEveryItem(t *testing.T) {
 			"items.1.code": {"The items.1.code field is required."},
 		}
 
-		// Omitted and null value arrays [2]Item expand both slots.
 		for _, data := range []map[string]any{{}, {"items": nil}} {
 			gotTarget := validateTarget(t, &fixedArrayForm{}, data)
 			if diff := cmp.Diff(wantBoth, gotTarget); diff != "" {
@@ -65,14 +63,12 @@ func TestRulesCheckEveryItem(t *testing.T) {
 			}
 		}
 
-		// Pointer arrays *[2]Item do NOT expand when nil.
 		for _, data := range []map[string]any{{}, {"items": nil}} {
 			if got := validateTarget(t, &ptrArrayForm{}, data); len(got) != 0 {
 				t.Errorf("ptrArrayForm(%v) produced unexpected errors: %v", data, got)
 			}
 		}
 
-		// Sometimes[[2]Item] skips when absent, expands when present.
 		if got := validateTarget(t, &sometimesArrayForm{}, map[string]any{}); len(got) != 0 {
 			t.Errorf("omitted sometimesArrayForm produced unexpected errors: %v", got)
 		}
@@ -80,7 +76,6 @@ func TestRulesCheckEveryItem(t *testing.T) {
 			t.Errorf("present sometimesArrayForm differs (-want +got):\n%s", cmp.Diff(wantBoth, got))
 		}
 
-		// Sometimes[*[2]Item] does NOT expand when nil.
 		if got := validateTarget(t, &sometimesPtrArrayForm{Items: validation.Sometimes[*[2]RulesInner]{Present: true}}, map[string]any{"items": nil}); len(got) != 0 {
 			t.Errorf("null sometimesPtrArrayForm produced unexpected errors: %v", got)
 		}
@@ -102,11 +97,7 @@ func TestRulesCheckEveryItem(t *testing.T) {
 		want := map[string][]string{
 			"items": {"The items field must be a list."},
 		}
-		got := map[string][]string{}
-		for field, msgs := range errs.All() {
-			got[field] = msgs
-		}
-		if diff := cmp.Diff(want, got); diff != "" {
+		if diff := cmp.Diff(want, errorMap(errs)); diff != "" {
 			t.Errorf("errors differ (-want +got):\n%s", diff)
 		}
 	})

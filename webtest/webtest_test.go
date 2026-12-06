@@ -53,11 +53,13 @@ func redirectTo(location string) http.Handler {
 func TestAssertRedirectMatchesThePathOnAnyHost(t *testing.T) {
 	webtest.New(t, redirectTo("http://example.com/dashboard?tab=posts")).Get("/old").AssertRedirect("/dashboard?tab=posts")
 	webtest.New(t, redirectTo("http://example.com/dashboard")).Get("/old").AssertRedirect("http://example.com/dashboard")
-}
-
-func TestAssertRedirectMatchesTheHomePage(t *testing.T) {
 	webtest.New(t, redirectTo("http://example.com")).Get("/old").AssertRedirect("/")
 	webtest.New(t, redirectTo("http://example.com?page=2")).Get("/old").AssertRedirect("/?page=2")
+
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, redirectTo("http://example.com")).Get("/old").AssertRedirect("/dashboard")
+		webtest.New(t, redirectTo("http://example.com/dashboard")).Get("/old").AssertRedirect("/")
+	}, "want a redirect to /dashboard", "want a redirect to /")
 }
 
 func TestClientResolvesRelativeRedirectsAgainstTheRequestURL(t *testing.T) {
@@ -131,17 +133,6 @@ func TestACookieSetToExpireInThePastIsRemoved(t *testing.T) {
 	client.Get("/").AssertDontSee("remember")
 }
 
-func TestAssertRedirectFailsForAnotherPath(t *testing.T) {
-	failing := &recorder{TB: t}
-
-	webtest.New(failing, redirectTo("http://example.com")).Get("/old").AssertRedirect("/dashboard")
-	webtest.New(failing, redirectTo("http://example.com/dashboard")).Get("/old").AssertRedirect("/")
-
-	if len(failing.failures) != 2 {
-		t.Errorf("%d assertions failed, want 2", len(failing.failures))
-	}
-}
-
 // post is a form that needs a title.
 type post struct {
 	Title string `json:"title"`
@@ -168,30 +159,20 @@ func blog(t testing.TB) *webtest.Client {
 }
 
 func TestAFailedAssertionDescribesTheResponse(t *testing.T) {
-	failing := &recorder{TB: t}
-	client := blog(failing)
-
-	client.Post("/posts", nil).AssertRedirect("/posts")
-	client.Get("/reports").AssertOK()
-	client.Get("/reports").AssertHeader("Content-Type", "application/json")
-	client.Post("/post", nil).AssertSessionHas("status", "Published.")
-	client.Post("/posts", nil).AssertInvalid("body", "slug")
-
-	want := []string{
+	wantFailures(t, func(t testing.TB) {
+		client := blog(t)
+		client.Post("/posts", nil).AssertRedirect("/posts")
+		client.Get("/reports").AssertOK()
+		client.Get("/reports").AssertHeader("Content-Type", "application/json")
+		client.Post("/post", nil).AssertSessionHas("status", "Published.")
+		client.Post("/posts", nil).AssertInvalid("body", "slug")
+	},
 		"the client followed 302 Found to http://example.com/\nthe response is 404 Not Found",
 		"the response is 500 Internal Server Error\nrendered from the error: *errors.errorString \"the reports database refused the connection\"",
 		"the response is 500 Internal Server Error\nrendered from the error: *errors.errorString \"the reports database refused the connection\"",
 		"the response is 404 Not Found",
 		`["body" "slug"]`,
-	}
-	if len(failing.failures) != len(want) {
-		t.Fatalf("the failures are %q, want %d", failing.failures, len(want))
-	}
-	for i, text := range want {
-		if !strings.Contains(failing.failures[i], text) {
-			t.Errorf("failure %d is %q, want it to contain %q", i, failing.failures[i], text)
-		}
-	}
+	)
 }
 
 func TestAssertInvalidMessageReadsFormsAndJSON(t *testing.T) {

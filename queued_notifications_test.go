@@ -201,12 +201,7 @@ func TestAQueuedNotificationFailsForGoodOnlyWhenTheChannelSaysSo(t *testing.T) {
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			failed, waiting := 0, 1
-			if permanent {
-				failed, waiting = 1, 0
-			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			assertFailedForGood(client, permanent)
 		}
 	})
 }
@@ -234,7 +229,6 @@ func TestTheNotificationFakeRecordsQueuedNotifications(t *testing.T) {
 	if len(chat.posts) != 0 {
 		t.Errorf("the fake let the chat channel post %q", chat.posts)
 	}
-
 }
 
 func TestTheFakesRecordWhatATransactionQueuesOnlyOnceItCommits(t *testing.T) {

@@ -38,12 +38,10 @@ func startSend(ctx context.Context, mailer string, transport Transport, email *E
 		otelattr.String("mail.mailer", mailer),
 		otelattr.String("mail.transport", transportName(transport)),
 		otelattr.String("mail.message.id", email.ID),
-		otelattr.Int("mail.recipients", len(email.To)+len(email.CC)+len(email.BCC)),
+		otelattr.Int("mail.recipients", email.recipients()),
 	))
 }
 
-// endSpan ends a span that startRender or startSend started, marked as
-// failed when err isn't nil.
 func endSpan(span trace.Span, err error) {
 	if span != nil {
 		telemetry.End(span, err)

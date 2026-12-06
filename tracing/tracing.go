@@ -47,6 +47,9 @@ func Start(ctx context.Context, name string, args ...any) (context.Context, Span
 	if tracer == nil {
 		return ctx, noop.Span{}
 	}
+	if len(args) == 0 {
+		return tracer.Start(ctx, name)
+	}
 
 	return tracer.Start(ctx, name, trace.WithAttributes(parseAttrs(args)...))
 }

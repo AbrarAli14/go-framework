@@ -101,13 +101,18 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	return nil
 }
 
+var (
+	jobPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`)
+	jobTypePattern    = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+)
+
 // parseJobName reads make:job's NAME as the job's package directory, its
 // type, and its file's name without .go.
 func parseJobName(name string) (pkgDir, typeName, file string, err error) {
 	pkgDir, typeName = jobsDir, strings.TrimSpace(name)
 	if before, after, ok := strings.Cut(typeName, "."); ok {
 		pkgDir, typeName = before, after
-		if !regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`).MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
+		if !jobPackagePattern.MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
 			return "", "", "", fmt.Errorf("package `%s` needs a lowercase path, such as `orders`", before)
 		}
 	}
@@ -115,7 +120,7 @@ func parseJobName(name string) (pkgDir, typeName, file string, err error) {
 	if strings.ContainsAny(typeName, "-_ ") {
 		typeName = str.Studly(typeName)
 	}
-	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
+	if !jobTypePattern.MatchString(typeName) || token.IsKeyword(typeName) {
 		return "", "", "", fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
 	}
 	file = str.Snake(typeName)

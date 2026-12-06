@@ -379,6 +379,11 @@ func (j advanceJob) Handle(ctx context.Context) error {
 	return from(ctx, "the workflow advance job").wake(ctx, j.RunID)
 }
 
+type storedContext struct {
+	Logged jsontext.Value `json:"logged,omitempty"`
+	Hidden jsontext.Value `json:"hidden,omitempty"`
+}
+
 // encodeContext returns the context values a run starts with, as its store
 // keeps them.
 func encodeContext(ctx context.Context) (string, error) {
@@ -386,10 +391,7 @@ func encodeContext(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("workflow: the run couldn't carry its context: %w", err)
 	}
-	encoded, err := json.Marshal(struct {
-		Logged jsontext.Value `json:"logged,omitempty"`
-		Hidden jsontext.Value `json:"hidden,omitempty"`
-	}{logged, hidden})
+	encoded, err := json.Marshal(storedContext{Logged: logged, Hidden: hidden})
 
 	return string(encoded), err
 }
@@ -397,10 +399,7 @@ func encodeContext(ctx context.Context) (string, error) {
 // restoreContext returns ctx with the context values a run started with in
 // place of its own.
 func restoreContext(ctx context.Context, encoded string) context.Context {
-	var stored struct {
-		Logged jsontext.Value `json:"logged"`
-		Hidden jsontext.Value `json:"hidden"`
-	}
+	var stored storedContext
 	if err := json.Unmarshal([]byte(encoded), &stored); err != nil {
 		return ctx
 	}

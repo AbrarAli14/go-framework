@@ -30,6 +30,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,13 +140,10 @@ func New(cfg Config) (*Workflows, error) {
 		store:  cfg.Store,
 		byName: map[string]*definition{},
 		byType: map[reflect.Type]*definition{},
-		logger: cfg.Logger,
+		logger: cmp.Or(cfg.Logger, slog.Default()),
 	}
 	if w.store == nil {
 		w.store = NewMemoryStore()
-	}
-	if w.logger == nil {
-		w.logger = slog.Default()
 	}
 
 	var errs []error
@@ -276,7 +274,6 @@ func defaultName(typ reflect.Type) string {
 	return typ.PkgPath() + "." + typ.Name()
 }
 
-// definitionOf returns the definition of a workflow value's type.
 func (w *Workflows) definitionOf(workflow any) (*definition, error) {
 	d, ok := w.byType[reflect.TypeOf(workflow)]
 	if !ok {

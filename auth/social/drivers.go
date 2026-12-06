@@ -16,7 +16,6 @@ import (
 // application adds.
 type driver func(ctx context.Context, provider Provider) (*flow, error)
 
-// A flow is how one provider logs users in.
 type flow struct {
 	client       config.OAuthClient
 	authorizeURL string
@@ -130,20 +129,20 @@ func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, erro
 			verified = claim == "true"
 		}
 
+		email := text(claims, "email")
+
 		return &Profile{
 			ID:            text(claims, "sub"),
 			Name:          text(claims, "name"),
 			Nickname:      text(claims, "preferred_username"),
-			Email:         text(claims, "email"),
-			EmailVerified: verified && text(claims, "email") != "",
+			Email:         email,
+			EmailVerified: verified && email != "",
 			Avatar:        text(claims, "picture"),
 			Raw:           claims,
 		}, nil
 	}
 }
 
-// driverOf returns the driver of provider: one the application or a package
-// added, or else Laravel's.
 func driverOf(ctx context.Context, provider Provider) (driver, bool) {
 	if app, ok := scope.Find[interface{ Services() []any }](ctx); ok {
 		for _, service := range app.Services() {

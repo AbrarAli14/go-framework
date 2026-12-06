@@ -107,32 +107,27 @@ var (
 const maxPrefixCacheEntries = 256
 
 // prefix is Laravel's cookie value prefix: an HMAC-SHA1 of the name, in
-// hex, and a pipe.
+// hex, and a pipe. The encrypter's keys are 16 or 32 bytes, so each fits a
+// cache key.
 func prefix(name string, key []byte) string {
-	if len(key) <= 32 {
-		var k prefixKey
-		copy(k.key[:], key)
-		k.keyLen = uint8(len(key))
-		k.name = name
+	k := prefixKey{keyLen: uint8(len(key)), name: name}
+	copy(k.key[:], key)
 
-		prefixMu.RLock()
-		cached, ok := prefixCache[k]
-		prefixMu.RUnlock()
-		if ok {
-			return cached
-		}
-
-		p := computePrefix(name, key)
-		prefixMu.Lock()
-		if len(prefixCache) < maxPrefixCacheEntries {
-			prefixCache[k] = p
-		}
-		prefixMu.Unlock()
-
-		return p
+	prefixMu.RLock()
+	cached, ok := prefixCache[k]
+	prefixMu.RUnlock()
+	if ok {
+		return cached
 	}
 
-	return computePrefix(name, key)
+	p := computePrefix(name, key)
+	prefixMu.Lock()
+	if len(prefixCache) < maxPrefixCacheEntries {
+		prefixCache[k] = p
+	}
+	prefixMu.Unlock()
+
+	return p
 }
 
 func computePrefix(name string, key []byte) string {

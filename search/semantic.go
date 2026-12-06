@@ -53,8 +53,8 @@ const (
 //	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.5).Limit(10).Get(r)
 //
 // The model needs a SearchEmbeddingDimensions method, and the application an
-// [Embedder] in laravel.Options.SearchEmbedder. On the
-// database engine, the matches are the models whose similarity is at least
+// [Embedder] in laravel.Options.SearchEmbedder. On the database engine, the
+// matches are the models whose similarity is at least
 // [Builder.MinSimilarity], 0.4 by default. The search's terminals return an
 // error when it also has an order, because similarity is the order.
 func (b *Builder[T]) Semantic() *Builder[T] {
@@ -340,11 +340,7 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 	// A row without text stores NULL, so it loses the embedding of the
 	// text it had.
 	for _, d := range documents {
-		var embedding any
-		if vector, ok := d.Values[EmbeddingColumn].(db.Vector); ok {
-			embedding = vector
-		}
-		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", d.Key).Update(ctx, db.Values{EmbeddingColumn: embedding}); err != nil {
+		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", d.Key).Update(ctx, db.Values{EmbeddingColumn: d.Values[EmbeddingColumn]}); err != nil {
 			return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, d.Key, err)
 		}
 	}

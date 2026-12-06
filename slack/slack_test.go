@@ -1,22 +1,30 @@
 package slack_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/notification"
 	"go.laravel.com/notificationtest"
+	"go.laravel.com/routing"
 	"go.laravel.com/slack"
 	"go.laravel.com/slacktest"
+	"go.laravel.com/web"
 )
 
 func TestTextFromUsersIsEscapedAndMarkdownIsNot(t *testing.T) {
@@ -322,5 +330,101 @@ func TestTheBuilderURLPreviewsTheBlocks(t *testing.T) {
 	want := "https://app.slack.com/block-kit-builder#%7B%22blocks%22%3A%5B%7B%22type%22%3A%22divider%22%7D%5D%7D"
 	if link != want {
 		t.Errorf("BuilderURL() = %s, want %s", link, want)
+	}
+}
+
+func TestWebhooksAndInteractionRepliesKeepTheirURLsOutOfTracesAndDebugLogs(t *testing.T) {
+	const (
+		webhookSecret  = "WEBHOOK_SECRET_7311"
+		responseSecret = "RESPONSE_SECRET_7311"
+		webhookURL     = "https://hooks.slack.com/services/T0/B0/" + webhookSecret
+		responseURL    = "https://hooks.slack.com/actions/T1/1/" + responseSecret
+	)
+
+	for _, tc := range []struct {
+		name   string
+		answer httpclienttest.Answer
+		wantOK bool
+	}{
+		{"ok", httpclienttest.Text("ok"), true},
+		{"connection error", httpclienttest.FailedConnection(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			exporter := tracetest.NewInMemoryExporter()
+			cfg := laraveltest.Config()
+			cfg.Slack.SigningSecret = secret
+			client := laraveltest.New(t, laravel.Options{
+				Config:         cfg,
+				Logger:         slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+				TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter)),
+				SlackActions:   []slack.Action{refund{}},
+				Routes: laravel.Routes{
+					Web: func(route *routing.Router, _ *config.Config) {
+						route.Get("/notify", func(r *web.Request) *web.Response {
+							err := notification.Send(r, deployed{slack.Message{Text: "Hi"}}, team{slack.Route{Webhook: webhookURL}})
+							if tc.wantOK && err != nil {
+								return web.Fail(err)
+							}
+							return web.NoContent()
+						})
+					},
+					API: func(route *routing.Router, _ *config.Config) {
+						route.Handle("POST /slack/interactions", slack.Interactions{})
+					},
+				},
+			})
+			httpclienttest.New(client).Respond("hooks.slack.com/*", tc.answer)
+
+			client.Get("/notify").AssertNoContent()
+
+			button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}
+			payload := clicked(button, map[string]any{"value": `{"invoice":42}`})
+			payload["response_url"] = responseURL
+			res := client.Do(signed(payload, 10*time.Second, secret))
+			if tc.wantOK {
+				res.AssertOK()
+			} else {
+				res.AssertStatus(500)
+			}
+
+			if got := logs.String(); strings.Contains(got, webhookSecret) || strings.Contains(got, responseSecret) {
+				t.Errorf("debug logs leaked a secret Slack URL:\n%s", got)
+			}
+
+			var postSpans int
+			for _, span := range exporter.GetSpans() {
+				if span.Name == "POST" && span.SpanKind == trace.SpanKindClient {
+					postSpans++
+					var urlFull string
+					for _, kv := range span.Attributes {
+						if kv.Key == "url.full" {
+							urlFull = kv.Value.AsString()
+						}
+					}
+					if urlFull != "https://hooks.slack.com" {
+						t.Errorf("POST span url.full = %q, want %q", urlFull, "https://hooks.slack.com")
+					}
+				}
+				for _, kv := range span.Attributes {
+					if strings.Contains(kv.Value.String(), webhookSecret) || strings.Contains(kv.Value.String(), responseSecret) {
+						t.Errorf("span %q attribute %s leaked a secret Slack URL: %s", span.Name, kv.Key, kv.Value.String())
+					}
+				}
+				for _, event := range span.Events {
+					if strings.Contains(event.Name, webhookSecret) || strings.Contains(event.Name, responseSecret) {
+						t.Errorf("span %q event %q leaked a secret Slack URL", span.Name, event.Name)
+					}
+					for _, kv := range event.Attributes {
+						if strings.Contains(kv.Value.String(), webhookSecret) || strings.Contains(kv.Value.String(), responseSecret) {
+							t.Errorf("span %q event %q attribute %s leaked a secret Slack URL: %s", span.Name, event.Name, kv.Key, kv.Value.String())
+						}
+					}
+				}
+			}
+			if postSpans < 2 {
+				t.Errorf("recorded %d POST client spans, want at least 2 (webhook and interaction reply)", postSpans)
+			}
+		})
 	}
 }

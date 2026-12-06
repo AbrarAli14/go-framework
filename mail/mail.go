@@ -65,7 +65,8 @@ type Options struct {
 	// Config supplies the application's mail settings, including the default
 	// mailer name, default sender address, and failover order.
 	Config *config.Config
-	// Transports maps mailer names (such as "resend", "ses", and "log") to their [Transport] implementations.
+	// Transports maps mailer names (such as "resend", "ses", and "log") to
+	// their [Transport] implementations.
 	Transports map[string]Transport
 	// Views renders HTML and text email templates. Nil causes messages with a
 	// View or TextView to return an error during render.
@@ -134,16 +135,6 @@ type app struct {
 // Fake returns false without making changes if a fake is already installed.
 func (m *Mailer) Fake(transport Transport) bool {
 	return m.app.fake.Set(transport)
-}
-
-// transport returns the transport that sends m's email: the fake, or the
-// mailer m names.
-func (m *Mailer) transport() Transport {
-	if fake, ok := m.app.fake.Get(); ok {
-		return fake
-	}
-
-	return m.app.transports[m.name]
 }
 
 // New constructs a [Mailer] configured with options. It returns an error if
@@ -382,9 +373,9 @@ func (m *Mailer) Render(ctx context.Context, mailable Mailable) (email *Email, e
 	if email.From == (Address{}) {
 		email.From = m.app.from
 	}
-	for _, id := range slices.Sorted(maps.Keys(message.Inline)) {
-		image := message.Inline[id]
-		image.contentID = id
+	for _, cid := range slices.Sorted(maps.Keys(message.Inline)) {
+		image := message.Inline[cid]
+		image.contentID = cid
 		email.Attachments = append(email.Attachments, image)
 	}
 	if err := m.open(email); err != nil {
@@ -470,8 +461,8 @@ func (m *Mailer) render(ctx context.Context, message Message, text bool) (string
 // SendEmail panics if m is unbound and ctx does not carry an application scope.
 func (m *Mailer) SendEmail(ctx context.Context, email *Email) error {
 	m = m.bind(ctx, "mail.Mailer.SendEmail")
-	if len(email.To)+len(email.CC)+len(email.BCC) == 0 {
-		return errors.New("mail: the email has no recipients: add them with To, or in the message")
+	if email.recipients() == 0 {
+		return errNoRecipients
 	}
 	// An email decoded from JSON, such as a queued one, comes without its
 	// open disks and base path.
@@ -496,7 +487,14 @@ func (m *Mailer) SendEmail(ctx context.Context, email *Email) error {
 	return nil
 }
 
-// open readies the email's attachments to read.
+func (m *Mailer) transport() Transport {
+	if fake, ok := m.app.fake.Get(); ok {
+		return fake
+	}
+
+	return m.app.transports[m.name]
+}
+
 func (m *Mailer) open(email *Email) error {
 	for i, attachment := range email.Attachments {
 		bound, err := attachment.bind(m.app.config.App.BasePath, m.app.disks)

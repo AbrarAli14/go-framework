@@ -71,6 +71,8 @@ func TestStrings(t *testing.T) {
 		{"WordWrap", str.WordWrap("The quick brown fox", 10), "The quick\nbrown fox"},
 		{"WordWrap keeps a long word whole", str.WordWrap("A very long woooooooooooord.", 8), "A very\nlong\nwoooooooooooord."},
 		{"WordWrap keeps line breaks", str.WordWrap("Hello\nthe world", 5), "Hello\nthe\nworld"},
+		{"WordWrap keeps a leading space", str.WordWrap(" indented line", 8), " indented\nline"},
+		{"WordWrap breaks a repeated space once", str.WordWrap("two  spaces", 3), "two\n spaces"},
 
 		{"PadStart", str.PadStart("42", 5, '0'), "00042"},
 		{"PadEnd", str.PadEnd("Alien", 10, '-'), "Alien-----"},

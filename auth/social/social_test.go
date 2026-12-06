@@ -293,7 +293,6 @@ func TestMicrosoftVerifiesWorkAddressesOnlyWithTheirClaim(t *testing.T) {
 
 func TestGitHubLoginsReadThePrimaryAddressFromTheEmailsAPI(t *testing.T) {
 	provider := &fakeProvider{
-
 		user: map[string]any{"id": 1234567, "login": "taylorotwell", "name": "Taylor Otwell", "email": "public@laravel.com", "avatar_url": "https://example.com/t.png", "company": "Laravel"},
 		emails: []map[string]any{
 			{"email": "old@laravel.com", "primary": false, "verified": true},

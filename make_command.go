@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.laravel.com/console"
@@ -38,13 +39,10 @@ func (*makeCommandCommand) Arguments() []Argument {
 	}}
 }
 
+// Run writes a command to the commands directory and adds it to the All
+// list in its commands.go.
 func (m *makeCommandCommand) Run(_ context.Context, c *console.Console) error {
-	return m.app.makeCommand(c, c.Args[0])
-}
-
-// makeCommand writes a command to the commands directory and adds it to the
-// All list in its commands.go.
-func (a *App) makeCommand(c *console.Console, name string) error {
+	name := c.Args[0]
 	typeName, commandName, ok := commandNames(name)
 	if !ok || !commandTypePattern.MatchString(typeName) || token.IsKeyword(typeName) {
 		return fmt.Errorf("command name `%s` needs to start with a letter and have only letters, digits, colons, dashes, and underscores", name)
@@ -55,7 +53,7 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 		return fmt.Errorf("command name `%s` can't end in `test`, since Go builds a file whose name ends in `_test.go` only for tests", name)
 	}
 
-	dir := filepath.Join(a.Config().App.BasePath, commandsDir)
+	dir := filepath.Join(m.app.Config().App.BasePath, commandsDir)
 	display := func(file string) string { return filepath.ToSlash(filepath.Join(commandsDir, file)) }
 	list, err := addToAll(filepath.Join(dir, "commands.go"), display("commands.go"), "&"+typeName+"{},", commandsFile)
 	if err != nil {
@@ -107,14 +105,8 @@ func commandNames(name string) (typeName, commandName string, ok bool) {
 	if strings.ContainsAny(name, ":-_") {
 		// posts:prune is the PrunePosts command, as Laravel names its own,
 		// such as cache:clear for clearing the cache.
-		group, action, found := strings.Cut(name, ":")
-		words := strings.FieldsFunc(action, isSeparator)
-		if found {
-			words = append(words, strings.FieldsFunc(group, isSeparator)...)
-		} else {
-			words = strings.FieldsFunc(name, isSeparator)
-		}
-		for _, word := range words {
+		group, action, _ := strings.Cut(name, ":")
+		for _, word := range slices.Concat(strings.FieldsFunc(action, isSeparator), strings.FieldsFunc(group, isSeparator)) {
 			typeName += strings.ToUpper(word[:1]) + word[1:]
 		}
 

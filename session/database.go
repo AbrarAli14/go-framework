@@ -34,7 +34,7 @@ func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 		Payload      string
 		LastActivity time.Time
 	}
-	rows, err := db.Table(d.table).On(d.conn).Select("payload", "last_activity").Where("id", "=", id).Get[sessionRow](ctx)
+	rows, err := d.query().Select("payload", "last_activity").Where("id", "=", id).Get[sessionRow](ctx)
 	if err != nil || len(rows) == 0 || rows[0].LastActivity.Before(d.idleSince(ctx)) {
 		return nil, err
 	}
@@ -54,12 +54,12 @@ func (d *DatabaseStore) Write(ctx context.Context, id string, payload []byte, wr
 		"user_id":       nullable(write.UserID),
 	}
 	if write.Existing {
-		_, err := db.Table(d.table).On(d.conn).Where("id", "=", id).Update(ctx, row)
+		_, err := d.query().Where("id", "=", id).Update(ctx, row)
 		return err
 	}
 
 	row["id"] = id
-	_, err := db.Table(d.table).On(d.conn).Upsert(ctx, []db.Values{row}, []string{"id"}, nil)
+	_, err := d.query().Upsert(ctx, []db.Values{row}, []string{"id"}, nil)
 
 	return err
 }
@@ -75,7 +75,7 @@ func nullable(value string) any {
 
 // Destroy deletes the session row for id.
 func (d *DatabaseStore) Destroy(ctx context.Context, id string) error {
-	_, err := db.Table(d.table).On(d.conn).Where("id", "=", id).Delete(ctx)
+	_, err := d.query().Where("id", "=", id).Delete(ctx)
 
 	return err
 }
@@ -83,7 +83,7 @@ func (d *DatabaseStore) Destroy(ctx context.Context, id string) error {
 // DestroyOthers deletes every session row belonging to userID except the
 // session with ID except.
 func (d *DatabaseStore) DestroyOthers(ctx context.Context, userID, except string) error {
-	_, err := db.Table(d.table).On(d.conn).Where("user_id", "=", userID).Where("id", "<>", except).Delete(ctx)
+	_, err := d.query().Where("user_id", "=", userID).Where("id", "<>", except).Delete(ctx)
 
 	return err
 }
@@ -91,9 +91,15 @@ func (d *DatabaseStore) DestroyOthers(ctx context.Context, userID, except string
 // CollectGarbage deletes all session rows whose last_activity is older than
 // the store's lifetime.
 func (d *DatabaseStore) CollectGarbage(ctx context.Context) error {
-	_, err := db.Table(d.table).On(d.conn).Where("last_activity", "<", d.idleSince(ctx)).Delete(ctx)
+	// Run garbage collection with its own write tracker so sweeping expired
+	// sessions doesn't pin the current request's reads to the primary.
+	_, err := d.query().Where("last_activity", "<", d.idleSince(ctx)).Delete(db.TrackWrites(ctx))
 
 	return err
+}
+
+func (d *DatabaseStore) query() *db.Query {
+	return db.Table(d.table).On(d.conn)
 }
 
 // idleSince returns the time before which a session's last activity means

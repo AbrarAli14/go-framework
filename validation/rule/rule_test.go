@@ -92,19 +92,32 @@ func validate(t *testing.T, rules validation.Rules, data map[string]any) map[str
 	return validateAs(t, reflect.TypeFor[order](), rules, data)
 }
 
+func errorMap(errs validation.Errors) map[string][]string {
+	got := map[string][]string{}
+	for _, field := range errs {
+		got[field.Field] = field.Messages
+	}
+
+	return got
+}
+
+func expectPanic(t *testing.T, want string, fn func()) {
+	t.Helper()
+	defer func() {
+		value := recover()
+		if value == nil || !strings.Contains(fmt.Sprint(value), want) {
+			t.Errorf("recovered %v, want panic containing %q", value, want)
+		}
+	}()
+	fn()
+}
+
 // validateAs binds data into a new instance of typ and validates it.
 func validateAs(t *testing.T, typ reflect.Type, rules validation.Rules, data map[string]any) map[string][]string {
 	t.Helper()
 
 	target := bindTestTarget(typ, data)
-	failed := mustValidate(t, rules, validation.Input{Data: data, Target: target})
-
-	got := map[string][]string{}
-	for _, field := range failed {
-		got[field.Field] = field.Messages
-	}
-
-	return got
+	return errorMap(mustValidate(t, rules, validation.Input{Data: data, Target: target}))
 }
 
 // bindTestTarget populates a fresh struct pointer of typ from data for unit
@@ -228,14 +241,7 @@ func mustValidate(t *testing.T, rules validation.Rules, in validation.Input) val
 func validateTarget(t *testing.T, target any, data map[string]any) map[string][]string {
 	t.Helper()
 
-	failed := mustValidate(t, validation.Rules{}, validation.Input{Data: data, Target: target})
-
-	got := map[string][]string{}
-	for _, field := range failed {
-		got[field.Field] = field.Messages
-	}
-
-	return got
+	return errorMap(mustValidate(t, validation.Rules{}, validation.Input{Data: data, Target: target}))
 }
 
 func TestRules(t *testing.T) {
@@ -799,17 +805,6 @@ func TestValidateHelperChecksStructsDirectly(t *testing.T) {
 	})
 
 	t.Run("panics on nil or non-struct target", func(t *testing.T) {
-		expectPanic := func(t *testing.T, want string, fn func()) {
-			t.Helper()
-			defer func() {
-				value := recover()
-				if value == nil || !strings.Contains(fmt.Sprint(value), want) {
-					t.Errorf("recovered %v, want panic containing %q", value, want)
-				}
-			}()
-			fn()
-		}
-
 		expectPanic(t, "validation: Validate requires a non-nil pointer to a struct", func() {
 			var u *importedUser
 			_, _ = validation.Validate(t.Context(), u)
@@ -833,6 +828,32 @@ func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
 
 	if got := failed.Messages("preferences"); !slices.Equal(got, []string{"Unknown preferences: admin, root."}) {
 		t.Errorf("messages are %q", got)
+	}
+}
+
+func TestURLRejectsMalformedHosts(t *testing.T) {
+	type form struct {
+		Link string `json:"link"`
+	}
+	for _, raw := range []string{
+		"http://:80",
+		"http://:",
+		"http://user@:",
+		"https://user:pass@:443/path",
+		"http://...",
+		"http://foo..bar",
+		"http://-example.com",
+		"http://example-.com",
+		"http://.",
+	} {
+		f := &form{Link: raw}
+		errs := mustValidate(t, validation.For(f, rule.Field(&f.Link, rule.URL)), validation.Input{
+			Data:   map[string]any{"link": raw},
+			Target: f,
+		})
+		if len(errs.Messages("link")) == 0 {
+			t.Errorf("rule.URL accepted malformed URL %q", raw)
+		}
 	}
 }
 
@@ -867,6 +888,38 @@ func TestCustomRulesAndRuleMessageWrapper(t *testing.T) {
 	if !errors.Is(err, broken) {
 		t.Errorf("a rule's own error came back as %v, want it wrapped", err)
 	}
+
+	t.Run("wraps When and Each while keeping labels", func(t *testing.T) {
+		type form struct {
+			Name  string   `json:"name"`
+			Note  string   `json:"note"`
+			Tags  []string `json:"tags"`
+			Codes []string `json:"codes"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Name, rule.Message(rule.When(true, rule.Required), "custom required")),
+			rule.Field(&f.Note, rule.Message(rule.When(false, rule.Required), "should not run")),
+			rule.Field(&f.Tags, rule.Message(rule.Each(rule.Required).Label("tag"), "Provide :attribute.")),
+			rule.Field(&f.Codes, rule.Message(rule.When(true, rule.Each(rule.Min(3))), "Each code needs 3 chars.")),
+		)
+		errs := mustValidate(t, rules, validation.Input{
+			Data:   map[string]any{"tags": []any{""}, "codes": []any{"ab"}},
+			Target: f,
+		})
+		want := map[string][]string{
+			"name":    {"custom required"},
+			"tags.0":  {"Provide tag."},
+			"codes.0": {"Each code needs 3 chars."},
+		}
+		if diff := cmp.Diff(want, errorMap(errs)); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+
+		expectPanic(t, "rule.When must be used directly inside validation.For", func() {
+			_ = rule.When(true, rule.Required).Validate(t.Context(), validation.Field{Path: "name"})
+		})
+	})
 }
 
 type plainRules struct {
@@ -876,16 +929,28 @@ type plainRules struct {
 func (plainRules) Rules() map[string][]validation.Rule { return nil }
 
 func TestForAndFormMethodPanics(t *testing.T) {
-	expectPanic := func(t *testing.T, want string, fn func()) {
-		t.Helper()
-		defer func() {
-			value := recover()
-			if value == nil || !strings.Contains(fmt.Sprint(value), want) {
-				t.Errorf("recovered %v, want panic containing %q", value, want)
+	t.Run("nil or non-struct Input.Target panics", func(t *testing.T) {
+		expectPanic(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{})
+		})
+		expectPanic(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			var nilStruct *directTargetItem
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: nilStruct})
+		})
+		expectPanic(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: directTargetItem{}})
+		})
+		expectPanic(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			n := 42
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &n})
+		})
+		expectPanic(t, "can only be used as a direct struct field", func() {
+			type badSometimes struct {
+				Items []validation.Sometimes[int] `json:"items"`
 			}
-		}()
-		fn()
-	}
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &badSometimes{}})
+		})
+	})
 
 	t.Run("wrong Rules return type panics", func(t *testing.T) {
 		expectPanic(t, "func (*rule_test.plainRules) Rules() validation.Rules", func() {
@@ -1035,17 +1100,13 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string][]string{}
-	for field, messages := range failed.All() {
-		got[field] = messages
-	}
 	want := map[string][]string{
 		"later":   {"The later field must be a date after today."},
 		"earlier": {"The earlier field must be a date before today."},
 		"until":   {"The until field must be a date before or equal to today."},
 		"text":    {"The text field must be a valid date.", "The text field must be a date after today."},
 	}
-	if diff := cmp.Diff(want, got); diff != "" {
+	if diff := cmp.Diff(want, errorMap(failed)); diff != "" {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
@@ -1501,11 +1562,72 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
 
-			got := map[string][]string{}
-			for field, messages := range failed.All() {
-				got[field] = messages
+			if diff := cmp.Diff(test.want, errorMap(failed)); diff != "" {
+				t.Errorf("errors differ (-want +got):\n%s", diff)
 			}
-			if diff := cmp.Diff(test.want, got); diff != "" {
+		})
+	}
+}
+
+func TestExtensionsMatchesFilenameExtensions(t *testing.T) {
+	csv := stubFile{name: "report.csv", size: 1024, contentType: "text/csv", extension: "csv"}
+	upperCSV := stubFile{name: "REPORT.CSV", size: 1024, contentType: "text/csv", extension: "csv"}
+	png := stubFile{name: "logo.png", size: 1024, contentType: "image/png", extension: "png"}
+	noExt := stubFile{name: "blob", size: 1024, contentType: "", extension: ""}
+
+	type uploadForm struct {
+		Attachment validation.File `json:"attachment"`
+	}
+
+	for _, test := range []struct {
+		name       string
+		extensions []string
+		file       validation.File
+		want       map[string][]string
+	}{
+		{
+			name:       "matches extension without dot",
+			extensions: []string{"csv", "tsv"},
+			file:       csv,
+			want:       map[string][]string{},
+		},
+		{
+			name:       "matches leading dot case-insensitively",
+			extensions: []string{".CSV"},
+			file:       csv,
+			want:       map[string][]string{},
+		},
+		{
+			name:       "matches uppercase filename extension",
+			extensions: []string{".csv"},
+			file:       upperCSV,
+			want:       map[string][]string{},
+		},
+		{
+			name:       "rejects non-matching extension",
+			extensions: []string{"csv"},
+			file:       png,
+			want: map[string][]string{
+				"attachment": {"The attachment field must have one of the following extensions: csv."},
+			},
+		},
+		{
+			name:       "rejects file without extension even when list has empty or dot entries",
+			extensions: []string{"", "."},
+			file:       noExt,
+			want: map[string][]string{
+				"attachment": {"The attachment field must have one of the following extensions: , .."},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var f uploadForm
+			failed := mustValidate(t, validation.For(&f, rule.Field(&f.Attachment, rule.Extensions(test.extensions...))), validation.Input{
+				Target: &f,
+				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
+			})
+
+			if diff := cmp.Diff(test.want, errorMap(failed)); diff != "" {
 				t.Errorf("errors differ (-want +got):\n%s", diff)
 			}
 		})
@@ -1777,11 +1899,7 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 		"opt_val":   {"The opt val field must be at least 5 characters."},
 		"blocked":   {"The blocked field is prohibited."},
 	}
-	gotRow := map[string][]string{}
-	for field, msgs := range errs.All() {
-		gotRow[field] = msgs
-	}
-	if diff := cmp.Diff(wantRow, gotRow); diff != "" {
+	if diff := cmp.Diff(wantRow, errorMap(errs)); diff != "" {
 		t.Errorf("direct-struct validation errors differ (-want +got):\n%s", diff)
 	}
 

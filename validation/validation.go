@@ -310,24 +310,66 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	if errorsFull(len(failed), failedBytes) {
 		return run.ordered(failed), nil
 	}
-
-	// Group expanded matches by concrete pointer so rules from multiple
-	// declarations targeting the same field share Bail state cleanly.
-	type planned struct {
-		found   match
-		group   ruleGroupEntry
-		place   place
-		leftOut bool
+	buckets := run.plan(in)
+	for i := range buckets {
+		if errorsFull(len(failed), failedBytes) {
+			break
+		}
+		b := &buckets[i]
+		messages, err := run.checkBucket(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) == 0 {
+			continue
+		}
+		if failed == nil {
+			failed = map[jsontext.Pointer][]string{}
+		}
+		existing, had := failed[b.ptr]
+		if !had {
+			failedBytes += len(b.ptr)
+		}
+		// A rule failure replaces the required message reported for a
+		// value that could not bind.
+		if failure, invalid := in.Invalid[b.ptr]; invalid && failure.Rule == "required" {
+			for _, msg := range existing {
+				failedBytes -= len(msg)
+			}
+			failed[b.ptr] = messages
+		} else {
+			failed[b.ptr] = append(existing, messages...)
+		}
+		for _, msg := range messages {
+			failedBytes += len(msg)
+		}
 	}
-	type plannedBucket struct {
-		ptr   jsontext.Pointer
-		first planned
-		extra []planned
-	}
-	buckets := make([]plannedBucket, 0, len(run.groups))
-	bucketIndex := make(map[jsontext.Pointer]int, len(run.groups))
 
-	addPlanned := func(g ruleGroupEntry, found match) {
+	return run.ordered(failed), nil
+}
+
+type planned struct {
+	found   match
+	group   ruleGroupEntry
+	place   place
+	leftOut bool
+}
+
+// A plannedBucket holds every planned check on one field, so rules from
+// several declarations on the same field share its Bail.
+type plannedBucket struct {
+	ptr   jsontext.Pointer
+	first planned
+	extra []planned
+}
+
+// plan expands each rule group to the concrete fields it names, skipping
+// fields that failed binding or that the input leaves out, and buckets them by
+// field in rule order.
+func (r *run) plan(in Input) []plannedBucket {
+	buckets := make([]plannedBucket, 0, len(r.groups))
+	bucketIndex := make(map[jsontext.Pointer]int, len(r.groups))
+	add := func(g ruleGroupEntry, found match) {
 		if len(in.Invalid) > 0 {
 			if hasInvalidAncestor(in.Invalid, found.pointer) {
 				return
@@ -336,20 +378,14 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				return
 			}
 		}
-		place, _ := walkSegments(run.root, found.segments, false)
-		leftOut := found.leftOut || (run.hasData && len(place.sometimes) > 0 && run.leftOut(found.segments, place.sometimes))
-		if len(g.optional) > 0 && run.hasData && run.absent(found.segments, g.optional) {
-			leftOut = true
-		}
-		if leftOut && !run.hasDefaultAt(found.segments) {
+		place, _ := walkSegments(r.root, found.segments, false)
+		leftOut := found.leftOut ||
+			(r.hasData && len(place.sometimes) > 0 && r.leftOut(found.segments, place.sometimes)) ||
+			(r.hasData && len(g.optional) > 0 && r.absent(found.segments, g.optional))
+		if leftOut && !r.hasDefaultAt(found.segments) {
 			return
 		}
-		item := planned{
-			found:   found,
-			group:   g,
-			place:   place,
-			leftOut: leftOut,
-		}
+		item := planned{found: found, group: g, place: place, leftOut: leftOut}
 		if idx, seen := bucketIndex[found.pointer]; seen {
 			buckets[idx].extra = append(buckets[idx].extra, item)
 		} else {
@@ -358,99 +394,58 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		}
 	}
 
-	for _, g := range run.groups {
+	for _, g := range r.groups {
 		if !strings.Contains(g.pattern, "*") {
-			addPlanned(g, run.expandOneConcrete(g.base, g.pattern))
+			add(g, r.expandConcrete(g.base, g.pattern))
 			continue
 		}
-		for _, found := range run.expand(g.base, g.pattern) {
-			addPlanned(g, found)
+		for _, found := range r.expand(g.base, g.pattern) {
+			add(g, found)
 		}
 	}
 
-	for i := range buckets {
-		if errorsFull(len(failed), failedBytes) {
-			break
+	return buckets
+}
+
+// checkBucket runs every planned check on one field and returns its failure
+// messages, stopping after the first failure when any of its rules is Bail.
+func (r *run) checkBucket(ctx context.Context, b *plannedBucket) ([]string, error) {
+	bail := slices.ContainsFunc(b.first.group.rules, isBail)
+	for i := 0; !bail && i < len(b.extra); i++ {
+		bail = slices.ContainsFunc(b.extra[i].group.rules, isBail)
+	}
+	var messages []string
+	check := func(p *planned) (bool, error) {
+		stars := p.found.stars
+		if len(stars) == 0 {
+			stars = p.place.stars
 		}
-		b := &buckets[i]
-		bail := slices.ContainsFunc(b.first.group.rules, isBail)
-		if !bail {
-			for j := range b.extra {
-				if slices.ContainsFunc(b.extra[j].group.rules, isBail) {
-					bail = true
-					break
-				}
-			}
+		field := Field{
+			Path:       p.found.path,
+			Value:      p.found.value,
+			Present:    p.found.present,
+			segments:   p.found.segments,
+			pointer:    p.found.pointer,
+			relPattern: p.group.pattern,
+			stars:      stars,
+			base:       p.found.base,
+			typ:        p.place.typ,
+			transform:  p.place.transform,
+			run:        r,
 		}
-		var messages []string
-		runPlanned := func(p *planned) (bool, error) {
-			stars := p.found.stars
-			if len(stars) == 0 {
-				stars = p.place.stars
-			}
-			field := Field{
-				Path:       p.found.path,
-				Value:      p.found.value,
-				Present:    p.found.present,
-				segments:   p.found.segments,
-				pointer:    p.found.pointer,
-				relPattern: p.group.pattern,
-				stars:      stars,
-				base:       p.found.base,
-				typ:        p.place.typ,
-				transform:  p.place.transform,
-				run:        run,
-			}
-			got, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
-			if err != nil {
-				return false, err
-			}
-			messages = append(messages, got...)
-			return stopped, nil
-		}
-		stopped, err := runPlanned(&b.first)
-		if err != nil {
-			return nil, err
-		}
-		if !stopped {
-			for j := range b.extra {
-				stopped, err = runPlanned(&b.extra[j])
-				if err != nil {
-					return nil, err
-				}
-				if stopped {
-					break
-				}
-			}
-		}
-		if len(messages) > 0 {
-			if failed == nil {
-				failed = map[jsontext.Pointer][]string{}
-			}
-			ptr := b.ptr
-			existing, had := failed[ptr]
-			if !had {
-				failedBytes += len(ptr)
-			}
-			if failure, invalid := in.Invalid[ptr]; invalid && failure.Rule == "required" {
-				for _, msg := range existing {
-					failedBytes -= len(msg)
-				}
-				failed[ptr] = messages
-			} else {
-				failed[ptr] = append(existing, messages...)
-			}
-			for _, msg := range messages {
-				failedBytes += len(msg)
-			}
-		}
+		got, stopped, err := r.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
+		messages = append(messages, got...)
+		return stopped, err
+	}
+	stopped, err := check(&b.first)
+	for i := 0; err == nil && !stopped && i < len(b.extra); i++ {
+		stopped, err = check(&b.extra[i])
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	if len(failed) == 0 {
-		return nil, nil
-	}
-
-	return run.ordered(failed), nil
+	return messages, nil
 }
 
 // prepare returns a run over in with v's rules (or the root struct's) and the
@@ -461,7 +456,7 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 	t := rv.Elem().Type()
 	run.checkSchemaCached(t, own.set)
 	if !own.set && structMetaFor(t).hasOwnRules {
-		rs, ok, err := run.rulesOf(in.Target, t)
+		rs, ok, err := run.rulesOf(in.Target, rv.Type())
 		if err != nil {
 			return nil, err
 		}
@@ -488,7 +483,6 @@ func (in Input) Mismatches() Errors {
 	return run.ordered(failed)
 }
 
-// newRun returns a run over in with no rules yet.
 func newRun(in Input) *run {
 	var target reflect.Value
 	var root reflect.Type
@@ -524,7 +518,7 @@ func (r *run) mismatches(in Input) (map[jsontext.Pointer][]string, int) {
 	for ptr, failure := range in.Invalid {
 		field := r.field(ptr)
 		if failure.Rule != "required" {
-			if text, ok := r.invalidMessage(field.pathSegments()); ok {
+			if text, ok := scopedTextAt(r.invalidMsgs, field.pathSegments()); ok {
 				failure.Message = text
 			}
 		}
@@ -553,7 +547,6 @@ type omittedCheckState struct {
 	submitted []string
 }
 
-// run is one call to Validate.
 type run struct {
 	groups                   []ruleGroupEntry
 	labels                   []scopedText
@@ -594,7 +587,6 @@ func (r *run) hasDefaultAt(segments []string) bool {
 	return ok
 }
 
-// field returns the field at ptr in the input.
 func (r *run) field(ptr jsontext.Pointer) Field {
 	segments := segmentsOf(ptr)
 	place, _ := walkSegments(r.root, segments, false)
@@ -640,25 +632,19 @@ func (r *run) absent(segments []string, optional []int) bool {
 	return false
 }
 
+// checkOne runs rules on field and returns their failure messages, and
+// whether a failure stopped the remaining rules: any failure when bail is
+// set, or an implicit rule's failure.
 func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, leftOut bool) (messages []string, stopped bool, err error) {
-	blankChecked := false
-	blank := false
-	checkBlank := func() bool {
-		if !blankChecked {
-			blank = isBlank(field.Value)
-			blankChecked = true
-		}
-		return blank
-	}
-
-	var defVal any
+	blank := isBlank(field.Value)
+	defaultField := field
 	hasDefault := false
-	if r.defaultsFromTarget && checkBlank() {
+	if r.defaultsFromTarget && blank {
 		if _, invalid := r.invalidInputs[field.pointer]; !invalid {
-			defVal, hasDefault = r.targetDefaultAt(field.segments)
+			defaultField.Value, hasDefault = r.targetDefaultAt(field.segments)
+			defaultField.Present = true
 		}
 	}
-
 	hasQueryCheck := querycheck.From(ctx) != nil
 
 	for _, rule := range rules {
@@ -674,14 +660,13 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			if hasQueryCheck {
 				querycheck.RecordImplicit(ctx, field.Path)
 			}
-		} else if checkBlank() {
+		} else if blank {
+			// A blank field skips non-implicit rules unless the target holds
+			// a default for it. A rule that compares the default only with
+			// siblings that hold no value doesn't fail it.
 			if !hasDefault {
 				continue
 			}
-			defaultField := field
-			defaultField.Value = defVal
-			defaultField.Present = true
-
 			oc := &omittedCheckState{}
 			r.omittedCheck = oc
 			err := rule.Validate(ctx, defaultField)
@@ -696,10 +681,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			if oc.called && !oc.anyFound {
 				continue
 			}
-
-			for _, failure := range failures {
-				messages = append(messages, r.message(defaultField, failure))
-			}
+			messages = r.appendMessages(messages, defaultField, failures)
 			querycheck.Record(ctx, field.Path, oc.submitted)
 			if bail {
 				return messages, true, nil
@@ -707,30 +689,13 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			continue
 		}
 
-		var reads []string
+		var reads *[]string
 		if hasQueryCheck {
-			readsPtr := new([]string)
-			r.ruleOtherReads = readsPtr
-			err := rule.Validate(ctx, field)
-			r.ruleOtherReads = nil
-			if err == nil {
-				continue
-			}
-			reads = *readsPtr
-			failures, ok := extractFailures(err)
-			if !ok {
-				return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
-			}
-			querycheck.RecordDeps(ctx, field.Path, reads)
-			for _, failure := range failures {
-				messages = append(messages, r.message(field, failure))
-			}
-			if bail || implicit {
-				return messages, true, nil
-			}
-			continue
+			reads = new([]string)
+			r.ruleOtherReads = reads
 		}
 		err := rule.Validate(ctx, field)
+		r.ruleOtherReads = nil
 		if err == nil {
 			continue
 		}
@@ -738,16 +703,24 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 		if !ok {
 			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 		}
-
-		for _, failure := range failures {
-			messages = append(messages, r.message(field, failure))
+		if hasQueryCheck {
+			querycheck.RecordDeps(ctx, field.Path, *reads)
 		}
+		messages = r.appendMessages(messages, field, failures)
 		if bail || implicit {
 			return messages, true, nil
 		}
 	}
 
 	return messages, false, nil
+}
+
+func (r *run) appendMessages(messages []string, field Field, failures []*Failure) []string {
+	for _, failure := range failures {
+		messages = append(messages, r.message(field, failure))
+	}
+
+	return messages
 }
 
 func extractFailures(err error) ([]*Failure, bool) {

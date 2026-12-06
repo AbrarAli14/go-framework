@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -117,11 +118,31 @@ func eachDatabase(t *testing.T, test func(t *testing.T, cfg *config.Config, conn
 	}
 }
 
+// sqliteConfig returns a configuration for an application on a new SQLite
+// database, whose tables each of create makes.
+func sqliteConfig(t *testing.T, create ...func(t *testing.T, conn *db.DB)) *config.Config {
+	t.Helper()
+	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+	conn, err := db.Open(db.Config{URL: file}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, create := range create {
+		create(t, conn)
+	}
+	cfg := laraveltest.Config()
+	cfg.Database.URL = file
+
+	return cfg
+}
+
 func createTables(t *testing.T, conn *db.DB) {
 	t.Helper()
 	ctx, schema := t.Context(), conn.Schema()
-	for _, table := range []string{"searchtest_posts", "searchtest_authors", "searchtest_jobs", "searchtest_failed_jobs", "searchtest_cache", "searchtest_cache_locks"} {
-		if err := schema.DropIfExists(ctx, table); err != nil {
+	order := []string{"searchtest_authors", "searchtest_posts", "searchtest_jobs", "searchtest_failed_jobs", "searchtest_cache", "searchtest_cache_locks"}
+	for _, name := range slices.Backward(order) {
+		if err := schema.DropIfExists(ctx, name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,11 +193,19 @@ func createTables(t *testing.T, conn *db.DB) {
 			table.Timestamp("failed_at")
 		},
 	}
-	for _, name := range []string{"searchtest_authors", "searchtest_posts", "searchtest_jobs", "searchtest_failed_jobs", "searchtest_cache", "searchtest_cache_locks"} {
+	for _, name := range order {
 		if err := schema.Create(ctx, name, tables[name]); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func useDatabaseQueue(cfg *config.Config) {
+	cfg.Queue.Default = "database"
+	jobs := cfg.Queue.Connections["database"]
+	jobs.Table = "searchtest_jobs"
+	cfg.Queue.Connections["database"] = jobs
+	cfg.Queue.Failed.Table = "searchtest_failed_jobs"
 }
 
 func newClient(t *testing.T, cfg *config.Config) *laraveltest.Client {
@@ -215,40 +244,35 @@ func seed(t *testing.T, ctx context.Context) (taylor, abigail author, posts []po
 	return taylor, abigail, posts
 }
 
-// titles returns a function that returns the sorted titles of the models a
-// search returned, and fails t on the search's error.
-func titles[T any](t *testing.T) func(models []T, err error) []string {
-	t.Helper()
-	return func(models []T, err error) []string {
-		t.Helper()
-		return sortedTitles(t, models, err)
+func titlesOf[T any](models []T) []string {
+	out := make([]string, len(models))
+	for i, m := range models {
+		out[i] = reflect.ValueOf(m).FieldByName("Title").String()
 	}
+
+	return out
 }
 
-func sortedTitles[T any](t *testing.T, models []T, err error) []string {
-	t.Helper()
-	out := unsortedTitles(t, models, err)
+func sortedTitles[T any](models []T) []string {
+	out := titlesOf(models)
 	slices.Sort(out)
 
 	return out
 }
 
-// unsortedTitles returns the titles of the models a search returned, in
-// its order, and fails t on the search's error.
-func unsortedTitles[T any](t *testing.T, models []T, err error) []string {
+func mustTitles[T any](t *testing.T, models []T, err error) []string {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []string
-	for _, m := range models {
-		switch m := any(m).(type) {
-		case post:
-			out = append(out, m.Title)
-		case published:
-			out = append(out, m.Title)
-		}
-	}
+
+	return titlesOf(models)
+}
+
+func mustSortedTitles[T any](t *testing.T, models []T, err error) []string {
+	t.Helper()
+	out := mustTitles(t, models, err)
+	slices.Sort(out)
 
 	return out
 }
@@ -272,14 +296,15 @@ func TestTheDatabaseEngineMatchesEachTaggedTextField(t *testing.T) {
 			// "eggs" is a word of the body only.
 			{"eggs", []string{"Carbonara at home"}},
 		} {
-			got := titles[post](t)(search.Query[post](test.terms).Get(ctx))
-			if !slices.Equal(got, test.want) {
+			found, err := search.Query[post](test.terms).Get(ctx)
+			if got := mustSortedTitles(t, found, err); !slices.Equal(got, test.want) {
 				t.Errorf("searching %q found %q, want %q", test.terms, got, test.want)
 			}
 		}
 
 		// "world" is in the middle of a slug, which matches from its start.
-		if got := titles[post](t)(search.Query[post]("-world").Get(ctx)); got != nil {
+		found, err := search.Query[post]("-world").Get(ctx)
+		if got := mustTitles(t, found, err); len(got) != 0 {
 			t.Errorf("searching the middle of a prefix field found %q, want nothing", got)
 		}
 	})
@@ -305,7 +330,8 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 			"When false": {carbonara.When(false, onlyAbigails), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
 			"When true":  {carbonara.When(true, onlyAbigails), []string{"Draft about carbonara", "Weeknight dinners"}},
 		} {
-			if got := titles[post](t)(test.query.Get(ctx)); !slices.Equal(got, test.want) {
+			found, err := test.query.Get(ctx)
+			if got := mustSortedTitles(t, found, err); !slices.Equal(got, test.want) {
 				t.Errorf("%s found %q, want %q", name, got, test.want)
 			}
 		}
@@ -346,6 +372,102 @@ func TestTheDatabaseEngineRanksFullTextMatches(t *testing.T) {
 		keys, err := search.Query[post]("carbonara").Keys(ctx)
 		if want := []any{long.ID, posts[2].ID, posts[3].ID, posts[1].ID}; err != nil || !slices.Equal(keys, want) {
 			t.Errorf("the keys are %v (%v), want %v", keys, err, want)
+		}
+	})
+}
+
+// bodyOnly is a post whose only searchable field is fulltext, which
+// PostgreSQL indexes directly without a union.
+type bodyOnly struct {
+	ID   int64  `json:"id"`
+	Body string `json:"body" search:"fulltext"`
+}
+
+func (bodyOnly) TableName() string   { return "searchtest_posts" }
+func (bodyOnly) SearchIndex() string { return "body_only_posts" }
+
+// indexedMixedPost mixes text and fulltext with a SearchIndexed scope so tests
+// verify the scope and outer filters apply to both union branches on PostgreSQL.
+type indexedMixedPost struct {
+	ID        int64   `json:"id"`
+	UserID    int64   `json:"user_id" search:"filterable"`
+	Title     string  `json:"title" search:"text"`
+	Body      string  `json:"body" search:"fulltext"`
+	Published bool    `json:"published"`
+	User      *author `json:"user,omitzero" model:"belongs_to,foreign_key=user_id"`
+}
+
+func (indexedMixedPost) TableName() string   { return "searchtest_posts" }
+func (indexedMixedPost) SearchIndex() string { return "indexed_mixed_posts" }
+
+func (indexedMixedPost) SearchIndexed(q *model.Builder[indexedMixedPost]) *model.Builder[indexedMixedPost] {
+	return q.WhereEq("published", true).With("user")
+}
+
+func TestTheDatabaseEngineUsesThePostgresFullTextIndexBesideLikeMatches(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := laraveltest.New(t, laravel.Options{
+			Config:     cfg,
+			Drivers:    drivers,
+			Searchable: []any{post{}, bodyOnly{}, indexedMixedPost{}},
+		})
+		ctx := client.Context()
+		taylor, _, _ := seed(t, ctx)
+
+		mixed := search.Query[indexedMixedPost]("carbonara").WhereEq("user_id", taylor.ID)
+		got, err := mixed.Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Title != "Carbonara at home" || got[0].User == nil || got[0].User.Name != "Taylor" {
+			t.Fatalf("filtered mixed SearchIndexed query returned %+v, want Carbonara at home with Taylor loaded", got)
+		}
+
+		sql, args, err := search.DatabaseSQL(ctx, mixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conn.Dialect() != db.Postgres {
+			if strings.Contains(sql, " union ") || strings.Contains(sql, " in (") {
+				t.Errorf("%s should keep a plain OR without a union or subquery:\n%s", conn.Dialect(), sql)
+			}
+			return
+		}
+
+		likesBranch, fullTextBranch, ok := strings.Cut(sql, " union ")
+		if !ok {
+			t.Fatalf("PostgreSQL mixed search should union the like and full-text keys:\n%s", sql)
+		}
+		for _, branch := range []string{likesBranch, fullTextBranch} {
+			if !strings.Contains(branch, `"searchtest_posts"."user_id"`) {
+				t.Errorf("outer filter missing from union branch:\n%s", sql)
+			}
+			if !strings.Contains(branch, `"searchtest_posts"."published"`) {
+				t.Errorf("SearchIndexed filter missing from union branch:\n%s", sql)
+			}
+		}
+
+		fullTextOnlySQL, _, err := search.DatabaseSQL(ctx, search.Query[bodyOnly]("carbonara"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(fullTextOnlySQL, " union ") {
+			t.Errorf("a fulltext-only model needs no union:\n%s", fullTextOnlySQL)
+		}
+
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+				return err
+			}
+			lines, err := db.Select[string](ctx, "explain "+sql, args...)
+			if plan := strings.Join(lines, "\n"); err == nil && !strings.Contains(plan, "searchtest_posts_body_fulltext") {
+				t.Errorf("the search didn't use searchtest_posts_body_fulltext:\n%s\n%s", sql, plan)
+			}
+
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -399,18 +521,14 @@ func TestAnEmptySearchListsEveryIndexedRowThatPassesTheFilters(t *testing.T) {
 		ctx := newClient(t, cfg).Context()
 		taylor, _, _ := seed(t, ctx)
 
-		// Blank terms add no text condition, so the filters and the order
-		// decide...
 		for _, terms := range []string{"", "   "} {
 			got, err := search.Query[post](terms).WhereEq("user_id", taylor.ID).OrderBy("created_at").Get(ctx)
-			if names := unsortedTitles(t, got, err); !slices.Equal(names, []string{"Hello World", "Carbonara at home"}) {
+			if names := mustTitles(t, got, err); !slices.Equal(names, []string{"Hello World", "Carbonara at home"}) {
 				t.Errorf("searching %q for Taylor's posts found %q, want both, oldest first", terms, names)
 			}
 		}
-		// ...and without an order, the newest key comes first, with the
-		// rows SearchIndexed leaves out left out.
 		got, err := search.Query[published]("").Get(ctx)
-		if names := unsortedTitles(t, got, err); !slices.Equal(names, []string{"Weeknight dinners", "Carbonara at home", "Hello World"}) {
+		if names := mustTitles(t, got, err); !slices.Equal(names, []string{"Weeknight dinners", "Carbonara at home", "Hello World"}) {
 			t.Errorf("an empty search of the published posts found %q, want them newest first", names)
 		}
 		page, err := search.Query[post]("").Paginate(ctx, pagination.Page{Number: 1, Size: 3})
@@ -427,9 +545,10 @@ func TestSearchesNeedTaggedFiltersAndSorts(t *testing.T) {
 		query *search.Builder[post]
 		want  string
 	}{
-		"filter": {search.Query[post]("hi").WhereEq("views", 3), "search: a search of `search_test.post` can't filter on `views`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.post`'s `Views` field"},
-		"sort":   {search.Query[post]("hi").OrderBy("title"), "search: a search of `search_test.post` can't sort on `title`, which isn't tagged `search:\"sortable\"`; add `sortable` to the search tag of `search_test.post`'s `Title` field"},
-		"column": {search.Query[post]("hi").WhereEq("titel", 3), "search: `search_test.post` has no column `titel`"},
+		"filter":   {search.Query[post]("hi").WhereEq("views", 3), "search: a search of `search_test.post` can't filter on `views`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.post`'s `Views` field"},
+		"sort":     {search.Query[post]("hi").OrderBy("title"), "search: a search of `search_test.post` can't sort on `title`, which isn't tagged `search:\"sortable\"`; add `sortable` to the search tag of `search_test.post`'s `Title` field"},
+		"column":   {search.Query[post]("hi").WhereEq("titel", 3), "search: `search_test.post` has no column `titel`"},
+		"no slice": {search.Query[post]("hi").WhereIn("user_id", 5), "search: WhereIn takes a slice of values for `user_id`, but got 5, an int"},
 		// The database runs no request, so an engine's own filter would
 		// silently drop.
 		"options": {search.Query[post]("hi").Options(map[string]any{"filter": "user_id = 1"}), "search: the `database` engine runs `search.Query[search_test.post]` as a query of the model's table, so it has no request for Options; use the Where methods and Limit, or set SEARCH_ENGINE to an engine that keeps an index"},
@@ -468,9 +587,8 @@ func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains(nothing)
-		// An old index's name succeeds, so a deploy script that deletes it
-		// runs on every engine, while the commands that take a model still
-		// name an unknown one...
+		// An old index's name succeeds so a deploy script that deletes it runs
+		// on every engine, while commands taking a model still reject unknown ones.
 		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("no searchable model is called `Nope`; the searchable models are `search_test.post`")
 		client.Command("search:flush Nope").AssertFailed().AssertErrorOutputContains("no searchable model is called `Nope`; the searchable models are `search_test.post`")
@@ -498,12 +616,12 @@ func TestPercentAndUnderscoreInTheTermsMatchOnlyThemselves(t *testing.T) {
 			terms string
 			want  []string
 		}{
-			// The title holds the terms, and the slug starts with them.
 			{"snake_case", []string{"snake_case names"}},
 			{"100%", []string{"100% juice"}},
 			{`c:\temp`, []string{`C:\temp files`}},
 		} {
-			if got := titles[post](t)(search.Query[post](test.terms).Get(ctx)); !slices.Equal(got, test.want) {
+			found, err := search.Query[post](test.terms).Get(ctx)
+			if got := mustSortedTitles(t, found, err); !slices.Equal(got, test.want) {
 				t.Errorf("searching %q found %q, want %q", test.terms, got, test.want)
 			}
 		}
@@ -532,13 +650,9 @@ func TestTiesStayInKeyOrderAfterExplicitOrders(t *testing.T) {
 
 func TestQueuedSyncsOfAppsWithOtherPrefixesDontReplaceEachOther(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		// Both applications keep their jobs and their cache in the same tables...
+		// Both applications share the same jobs and cache tables.
 		cfg.Search.Queue = true
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "searchtest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
+		useDatabaseQueue(cfg)
 		cfg.Cache.Store = "database"
 		cfg.Cache.Table, cfg.Cache.LockTable = "searchtest_cache", "searchtest_cache_locks"
 		other := *cfg
@@ -595,8 +709,8 @@ func TestTheDatabaseEngineSearchesOnlyTheRowsSearchIndexedKeeps(t *testing.T) {
 		ctx := newClient(t, cfg).Context()
 		seed(t, ctx)
 
-		got := titles[published](t)(search.Query[published]("carbonara").Get(ctx))
-		if want := []string{"Carbonara at home"}; !slices.Equal(got, want) {
+		found, err := search.Query[published]("carbonara").Get(ctx)
+		if got, want := mustSortedTitles(t, found, err), []string{"Carbonara at home"}; !slices.Equal(got, want) {
 			t.Errorf("found %q, want only the published title match %q", got, want)
 		}
 	})
@@ -627,8 +741,6 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 		{untagged{}, `search: search_test.untagged has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`},
 		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filterable, and sortable`},
 		{textNumber{}, "search: search_test.textNumber.Votes is tagged to match text, but it's a int64: tag a string field"},
-		// A search is text, so a query that looks like an ID is a job for
-		// the handler...
 		{textKey{}, "search: search_test.textKey.ID is the model's key, which a search doesn't match as text: remove its text, prefix, or fulltext tag, and look a row up by its key in your handler when a query is an ID"},
 		{documented{}, "search: search_test.ticketDocument.ID is the model's key, which a search doesn't match as text"},
 		{undimensioned{}, "search: search_test.undimensioned's SearchEmbeddingDimensions returns 0, but an embedding has at least 1 dimension"},
@@ -782,8 +894,7 @@ func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 		index.AssertNotIndexed(posts[0])
 		index.AssertIndexed(posts[1])
 
-		// After a bulk delete, models holding only their keys sync the
-		// deleted rows...
+		// After a bulk delete, models holding only their keys sync the deleted rows.
 		ids, err := model.Query[post]().WhereEq("user_id", posts[0].UserID).Pluck[int64](ctx, "id")
 		if err != nil {
 			t.Fatal(err)
@@ -807,11 +918,7 @@ func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		cfg.Search.Queue, cfg.Search.Engine = true, "down"
 		cfg.Search.DebounceFor = 0
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "searchtest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
+		useDatabaseQueue(cfg)
 		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
 		ctx := client.Context()
 
@@ -827,10 +934,7 @@ func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// An engine that's down fails every attempt, so a retry without a
-		// wait would run again at once...
 		before := time.Now().Truncate(time.Second)
-		// ...and each failure names the model and the keys it syncs...
 		client.Command("queue:work --max-jobs 2").AssertSuccessful().
 			AssertErrorOutputContains(fmt.Sprintf("search: syncing search_test.post %d: the search service is down", row.ID)).
 			AssertErrorOutputContains(fmt.Sprintf("search: syncing 2 search_test.post rows, with the keys %d, %d: the search service is down", row.ID, row.ID+1))
@@ -876,11 +980,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 func TestQueuedSyncsCollapseAndReadTheLatestRow(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		cfg.Search.Queue = true
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "searchtest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
+		useDatabaseQueue(cfg)
 		client := newClient(t, cfg)
 		index := newMemory(t, client)
 		ctx := client.Context()
@@ -910,15 +1010,7 @@ func TestQueuedSyncsCollapseAndReadTheLatestRow(t *testing.T) {
 }
 
 func TestASyncJobWaitsForTheRowsLock(t *testing.T) {
-	databaseURL := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-	conn, err := db.Open(db.Config{URL: databaseURL}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	createTables(t, conn)
-	cfg := laraveltest.Config()
-	cfg.Database.URL = databaseURL
+	cfg := sqliteConfig(t, createTables)
 	client := newClient(t, cfg)
 	newMemory(t, client)
 	ctx := client.Context()

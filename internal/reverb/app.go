@@ -18,15 +18,6 @@ import (
 	"go.laravel.com/config"
 )
 
-// One application's open connections and channels.
-//
-// Each channel has its own lock, held only to change its subscribers and
-// queue its messages, so connections on different channels never wait for
-// each other. Holding a channel's lock while queueing its messages keeps each
-// change atomic: a new presence member either appears in a subscriber's
-// member list or reaches it as member_added, never both, and the subscribers
-// of a channel receive its messages in the order the server handled them.
-
 // maxChannelName is the longest channel name a connection may subscribe to.
 const maxChannelName = 164
 
@@ -117,7 +108,7 @@ func (a *app) enter(name string, f func(*channel)) *channel {
 		sh.channels[name] = ch
 	}
 	// Lock the channel before the shard lets go of it, so it can't be
-	// forgotten first...
+	// forgotten first.
 	ch.mu.Lock()
 	sh.mu.Unlock()
 	f(ch)
@@ -161,7 +152,7 @@ func (a *app) leave(socket string, ch *channel) {
 	}
 
 	// Lock the shard first, as everything else does, then check the channel
-	// is still empty and wasn't already forgotten and replaced...
+	// is still empty and wasn't already forgotten and replaced.
 	sh := a.shard(ch.name)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -217,7 +208,7 @@ func (a *app) authorize(socket string, m *message) pusherError {
 // each channel, except the connection with the socket ID except. name and
 // data are JSON strings, as the application sent them.
 func (a *app) publish(event string, name, data jsontext.Value, channels []string, except string) {
-	// Cache channels replay the application's events, not the server's own...
+	// Cache channels replay the application's events, not the server's own.
 	remembered := !strings.HasPrefix(event, "pusher_internal:")
 	for _, target := range channels {
 		f := encodeEvent(name, data, target)
@@ -331,7 +322,7 @@ func (s *session) subscribe(m *message) pusherError {
 	}
 
 	// Encode what the other members receive before taking the channel's
-	// lock...
+	// lock.
 	var joined frame
 	if kind == kindPresence {
 		joined = memberAdded(name, cmp.Or(m.channelData, "{}"))
@@ -384,7 +375,7 @@ func (s *session) whisper(m *message) pusherError {
 		}
 	}
 
-	// Rebuild the event, so a member can't claim another member's user ID...
+	// Rebuild the event, so a member can't claim another member's user ID.
 	f := clientEvent(m.event, m.channel, m.data, membership.userID)
 	recipients := 0
 	relay := func(ch *channel) {

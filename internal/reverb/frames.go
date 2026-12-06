@@ -128,77 +128,37 @@ func clientEvent(name, channel string, data, userID jsontext.Value) frame {
 type pusherError uint8
 
 const (
-	// errUnknownApplication: the connection named an application key the
-	// server doesn't serve.
 	errUnknownApplication pusherError = iota + 1
-	// errOverConnectionQuota: the application already holds its maximum
-	// number of connections.
 	errOverConnectionQuota
-	// errUnauthorized: the subscription's auth signature doesn't match the
-	// channel.
 	errUnauthorized
-	// errOriginNotAllowed: the connection's Origin isn't one of the
-	// application's allowed origins.
 	errOriginNotAllowed
-	// errNotAMember: the connection sent a client event to a channel it
-	// isn't subscribed to.
 	errNotAMember
-	// errInvalidMessage: the message isn't JSON, or lacks the fields its
-	// event needs.
 	errInvalidMessage
-	// errPongNotReceived: the connection didn't answer the server's ping.
 	errPongNotReceived
-	// errClientEventsDisabled: the application doesn't accept client
-	// events.
 	errClientEventsDisabled
-	// errRateLimited: the connection sent more messages than its rate limit
-	// allows.
 	errRateLimited
 )
 
-func (e pusherError) code() int {
-	switch e {
-	case errUnknownApplication:
-		return 4001
-	case errOverConnectionQuota:
-		return 4004
-	case errUnauthorized, errOriginNotAllowed, errNotAMember:
-		return 4009
-	case errInvalidMessage:
-		return 4200
-	case errPongNotReceived:
-		return 4201
-	}
-
-	return 4301
+var pusherErrors = [...]struct {
+	code    int
+	message string
+}{
+	errUnknownApplication:   {4001, "Application does not exist"},
+	errOverConnectionQuota:  {4004, "Application is over connection quota"},
+	errUnauthorized:         {4009, "Connection is unauthorized"},
+	errOriginNotAllowed:     {4009, "Origin not allowed"},
+	errNotAMember:           {4009, "The client is not a member of the specified channel."},
+	errInvalidMessage:       {4200, "Invalid message format"},
+	errPongNotReceived:      {4201, "Pong reply not received in time"},
+	errClientEventsDisabled: {4301, "The app does not have client messaging enabled."},
+	errRateLimited:          {4301, "Rate limit exceeded"},
 }
 
-func (e pusherError) message() string {
-	switch e {
-	case errUnknownApplication:
-		return "Application does not exist"
-	case errOverConnectionQuota:
-		return "Application is over connection quota"
-	case errUnauthorized:
-		return "Connection is unauthorized"
-	case errOriginNotAllowed:
-		return "Origin not allowed"
-	case errNotAMember:
-		return "The client is not a member of the specified channel."
-	case errInvalidMessage:
-		return "Invalid message format"
-	case errPongNotReceived:
-		return "Pong reply not received in time"
-	case errClientEventsDisabled:
-		return "The app does not have client messaging enabled."
-	}
+func (e pusherError) code() int       { return pusherErrors[e].code }
+func (e pusherError) message() string { return pusherErrors[e].message }
 
-	return "Rate limit exceeded"
-}
-
-// errorFrames holds each error's pusher:error message, by error.
 var errorFrames = func() []frame {
-	frames := make([]frame, errRateLimited+1)
+	frames := make([]frame, len(pusherErrors))
 	for e := errUnknownApplication; e <= errRateLimited; e++ {
 		frames[e] = internalEvent("pusher:error", `{"code":`+strconv.Itoa(e.code())+`,"message":"`+e.message()+`"}`, "")
 	}

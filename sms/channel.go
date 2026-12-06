@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"uuid"
 
 	"go.laravel.com/notification"
-	"go.laravel.com/queue"
 )
 
 // Notifiable receives SMS notifications at a phone number in E.164 form.
@@ -58,7 +58,7 @@ func (t Text) Validate() error {
 func (t Text) MarshalJSON() ([]byte, error) {
 	type plain Text
 	if t.ID == "" {
-		t.ID = queue.NewID()
+		t.ID = uuid.NewV7().String()
 	}
 
 	return json.Marshal(plain(t))

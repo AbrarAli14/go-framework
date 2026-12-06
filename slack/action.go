@@ -20,9 +20,8 @@ import (
 	"time"
 
 	"go.laravel.com/config"
-	"go.laravel.com/queue"
-
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/queue"
 )
 
 // Action defines the behavior of an interactive [Button] or menu in a Slack
@@ -82,8 +81,8 @@ type Interaction struct {
 
 // Reply posts an ephemeral message visible only to the user who triggered the
 // interaction. It returns an error if message fails [Message.Validate], if the
-// interaction has no response URL, or if Slack rejects the reply (for example,
-// after the 30-minute window expires).
+// interaction has no response URL, or a [*RejectedError] if Slack rejects the
+// reply (for example, after the 30-minute window expires).
 func (i *Interaction) Reply(ctx context.Context, message Message) error {
 	return i.respond(ctx, Replied, message, "ephemeral", false)
 }
@@ -147,12 +146,12 @@ func (i *Interaction) post(ctx context.Context, body []byte) error {
 	if i.responseURL == "" {
 		return errors.New("slack: the interaction has no response URL to reply to")
 	}
-	res, err := client(config.From(ctx).Slack).Body(body, "application/json; charset=utf-8").Post(ctx, i.responseURL)
+	res, err := client(config.From(ctx).Slack).RedactURL().Body(body, "application/json; charset=utf-8").Post(ctx, i.responseURL)
 	if err != nil {
 		return errors.New("slack: couldn't send the reply to Slack: no response arrived")
 	}
 	if !res.Successful() {
-		return fmt.Errorf("slack: Slack refused the reply with HTTP %d: %s", res.Status, res.Text())
+		return &RejectedError{Status: res.Status, Err: fmt.Errorf("slack: Slack refused the reply with HTTP %d: %s", res.Status, res.Text())}
 	}
 
 	return nil
@@ -175,7 +174,6 @@ type QueuedAction struct {
 // [Options.Queue].
 type QueueFunc func(ctx context.Context, action QueuedAction) error
 
-// stored is a queued action's data.
 type stored struct {
 	Action      jsontext.Value `json:"action"`
 	Interaction Interaction    `json:"interaction"`
@@ -201,7 +199,6 @@ func (b *Bot) Run(ctx context.Context, name string, data []byte) error {
 	return action.Handle(ctx, &interaction)
 }
 
-// decode returns the registered action named name, from its JSON.
 func (b *Bot) decode(name string, data []byte) (Action, error) {
 	typ, ok := b.actions[name]
 	if !ok {
@@ -394,6 +391,12 @@ type encoded struct {
 	name string
 	json string
 	err  error
+}
+
+// pickerID is the action ID of a users or conversations menu, which
+// carries the action itself, since a picker has no value of its own.
+func (e encoded) pickerID() string {
+	return e.name + "#" + e.json
 }
 
 func encode(action Action) encoded {

@@ -22,7 +22,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/broadcast"
@@ -34,8 +33,7 @@ import (
 // client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t          testing.TB
-	mu         sync.Mutex
-	broadcasts []Broadcast
+	broadcasts fake.List[Broadcast]
 }
 
 // Broadcast is a message recorded by a [Fake].
@@ -63,7 +61,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 // Publish records a message that would have been published immediately. It
 // always returns a nil error.
 func (f *Fake) Publish(_ context.Context, message broadcast.Message) error {
-	f.record(Broadcast{QueuedMessage: broadcast.QueuedMessage{Message: message}})
+	f.broadcasts.Add(Broadcast{QueuedMessage: broadcast.QueuedMessage{Message: message}})
 
 	return nil
 }
@@ -72,23 +70,14 @@ func (f *Fake) Publish(_ context.Context, message broadcast.Message) error {
 // Inside a database transaction, the broadcaster calls RecordQueued only after
 // the transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, message broadcast.QueuedMessage) error {
-	f.record(Broadcast{QueuedMessage: message, Queued: true})
+	f.broadcasts.Add(Broadcast{QueuedMessage: message, Queued: true})
 
 	return nil
 }
 
-func (f *Fake) record(b Broadcast) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.broadcasts = append(f.broadcasts, b)
-}
-
 // Broadcasts returns a copy of every recorded broadcast, oldest first.
 func (f *Fake) Broadcasts() []Broadcast {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return slices.Clone(f.broadcasts)
+	return f.broadcasts.All()
 }
 
 // Broadcasted returns all recorded broadcasts whose event has type E, oldest

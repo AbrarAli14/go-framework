@@ -152,7 +152,6 @@ func (l *local) delete(_ context.Context, name string) error {
 	return root.Remove(name)
 }
 
-// rename moves a file within the disk.
 func (l *local) rename(name, destination string) error {
 	root, err := l.dir(false)
 	if err != nil {
@@ -257,6 +256,14 @@ func (l *local) deleteDirectory(_ context.Context, name string) error {
 		return err
 	}
 	defer root.Close()
+
+	info, err := root.Stat(name)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 
 	return root.RemoveAll(name)
 }

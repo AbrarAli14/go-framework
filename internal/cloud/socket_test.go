@@ -38,7 +38,6 @@ func TestSocketReconnectsOnceAfterPeerDisconnect(t *testing.T) {
 		_ = first.Close()
 		close(closedFirst)
 
-		// Accept the reconnected client and read the retried line.
 		second, err := listener.Accept()
 		if err != nil {
 			return

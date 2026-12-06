@@ -827,15 +827,16 @@ func (res *Response) AssertErrorWhere[E error](check func(E) bool) *Response {
 func (res *Response) AssertReportedWhere[E error](check func(E) bool) *Response {
 	res.t.Helper()
 
+	reported := res.reported()
 	var found []E
-	for _, reported := range res.reported() {
-		if err, ok := errors.AsType[E](reported); ok {
+	for _, item := range reported {
+		if err, ok := errors.AsType[E](item); ok {
 			found = append(found, err)
 		}
 	}
 	switch {
 	case len(found) == 0:
-		res.fail("the request reported %s, want a reported %s", describeErrors(res.reported()), reflect.TypeFor[E]())
+		res.fail("the request reported %s, want a reported %s", describeErrors(reported), reflect.TypeFor[E]())
 	case !slices.ContainsFunc(found, check):
 		res.fail("the request reported %s, which fails the check", describeError(found[0]))
 	}
@@ -849,8 +850,9 @@ func (res *Response) AssertReportedWhere[E error](check func(E) bool) *Response 
 func (res *Response) AssertNotReported(target error) *Response {
 	res.t.Helper()
 
-	if i := slices.IndexFunc(res.reported(), func(err error) bool { return errors.Is(err, target) }); i >= 0 {
-		res.fail("the request reported %s, want no %v", describeError(res.reported()[i]), target)
+	reported := res.reported()
+	if i := slices.IndexFunc(reported, func(err error) bool { return errors.Is(err, target) }); i >= 0 {
+		res.fail("the request reported %s, want no %v", describeError(reported[i]), target)
 	}
 
 	return res

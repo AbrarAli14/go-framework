@@ -119,7 +119,8 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
 		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
 		"viteReactRefresh": func() template.HTML {
-			return vite.From(current()).ReactRefresh(current())
+			ctx := current()
+			return vite.From(ctx).ReactRefresh(ctx)
 		},
 		"vendorAsset": func(namespace, name string) string { return VendorAsset(current(), namespace, name) },
 		"cspNonce":    func() string { return vite.CSPNonce(current()) },
@@ -216,7 +217,6 @@ func request(ctx context.Context) *web.Request {
 	return r
 }
 
-// sessionValue returns the session's value at key, or nil.
 func sessionValue(ctx context.Context, key string) any {
 	r := request(ctx)
 	if !r.HasSession() {
@@ -227,8 +227,6 @@ func sessionValue(ctx context.Context, key string) any {
 	return value
 }
 
-// headTags renders the page's head metadata, with title over what the
-// routes and handlers merged.
 func headTags(ctx context.Context, title []string) (template.HTML, error) {
 	request(ctx)
 	var above []head.Head

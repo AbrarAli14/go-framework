@@ -99,9 +99,9 @@ func (protocolError) Error() string { return "the connection broke the WebSocket
 
 // isTimeout reports whether err is a read or write deadline passing.
 func isTimeout(err error) bool {
-	var timeout net.Error
+	timeout, ok := errors.AsType[net.Error](err)
 
-	return errors.As(err, &timeout) && timeout.Timeout()
+	return ok && timeout.Timeout()
 }
 
 // A peer is the connection a frameReader reads for, which answers the
@@ -130,7 +130,6 @@ type frameReader struct {
 	control [125]byte
 }
 
-// A frameHeader is what precedes a frame's payload.
 type frameHeader struct {
 	fin    bool
 	opcode byte
@@ -216,7 +215,7 @@ func (f *frameReader) header() (frameHeader, error) {
 	}
 	header := frameHeader{fin: b[0]&0x80 != 0, opcode: b[0] & 0x0F}
 	// No extension was negotiated, so the reserved bits stay clear, and
-	// clients must mask what they send...
+	// clients must mask what they send.
 	if b[0]&0x70 != 0 || b[1]&0x80 == 0 {
 		return frameHeader{}, protocolError{closeProtocolError}
 	}
@@ -323,7 +322,6 @@ func closing(code uint16) frame {
 	return control(opClose, binary.BigEndian.AppendUint16(nil, code))
 }
 
-// payload returns the frame's payload, without its header.
 func (f frame) payload() []byte {
 	switch f[1] & 0x7F {
 	case 126:

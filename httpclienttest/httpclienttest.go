@@ -55,7 +55,8 @@ type Fake struct {
 	patterns []pattern
 	allowed  []*regexp.Regexp
 	prevent  bool
-	sent     []Record
+
+	sent fake.List[Record]
 }
 
 // Record pairs an outgoing [Request] with the fake [httpclient.Response] it
@@ -164,7 +165,7 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 	f.mu.Unlock()
 
 	if answer == nil && allowed {
-		f.record(sent, nil)
+		f.sent.Add(Record{Request: sent})
 		return next.RoundTrip(req)
 	}
 	// A transport closes the body of each request it answers, which stops a multipart form's writer.
@@ -179,10 +180,10 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 	// The answer may call back into the fake, so it runs without the lock.
 	response, err := answer.answer(sent)
 	if err != nil {
-		f.record(sent, nil)
+		f.sent.Add(Record{Request: sent})
 		return nil, err
 	}
-	f.record(sent, &httpclient.Response{Status: response.status, Header: response.header.Clone(), Body: response.body, URL: req.URL})
+	f.sent.Add(Record{Request: sent, Response: &httpclient.Response{Status: response.status, Header: response.header.Clone(), Body: response.body, URL: req.URL}})
 
 	return &http.Response{
 		Status:        fmt.Sprintf("%d %s", response.status, http.StatusText(response.status)),
@@ -203,12 +204,6 @@ func closeBody(req *http.Request) {
 	}
 }
 
-func (f *Fake) record(req *Request, res *httpclient.Response) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sent = append(f.sent, Record{Request: req, Response: res})
-}
-
 // Sent returns every outgoing request recorded by f, in order, including
 // retries and requests that received no response.
 func (f *Fake) Sent() []*Request {
@@ -223,10 +218,7 @@ func (f *Fake) Sent() []*Request {
 // Recorded returns a copy of every recorded request-response pair, in order.
 // A request that failed or reached the network has a nil Response.
 func (f *Fake) Recorded() []Record {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return slices.Clone(f.sent)
+	return f.sent.All()
 }
 
 // AssertSent fails the test unless at least one recorded request satisfies

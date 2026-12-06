@@ -47,7 +47,7 @@ func TLSConfig(certificate, key, base string) (*tls.Config, error) {
 	return &tls.Config{
 		Certificates: []tls.Certificate{pair},
 		MinVersion:   tls.VersionTLS12,
-		// Browsers open WebSockets over HTTP/1.1...
+		// Browsers open WebSockets over HTTP/1.1, so ALPN offers only it.
 		NextProtos: []string{"http/1.1"},
 	}, nil
 }

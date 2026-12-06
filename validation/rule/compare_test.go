@@ -107,7 +107,6 @@ func (r *ptrRole) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// TestRulesCompareBoundValues checks that comparison, membership, and distinct rules compare the values a struct holds, including unexported fields and text marshalers.
 func TestRulesCompareBoundValues(t *testing.T) {
 	t.Run("coerced bound values match comparison membership and distinct rules", func(t *testing.T) {
 		t1 := time.Date(2026, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600))

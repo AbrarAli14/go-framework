@@ -82,8 +82,7 @@ func TestCreateManyKeepsNoneWhenOneFails(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, databaseURL string) {
 		client := laraveltest.New(t, flights(databaseURL), laraveltest.RefreshDatabase)
 
-		// Every flight has the same name, so the second insert breaks the
-		// unique index...
+		// Every flight has the same name, so the second insert breaks the unique index.
 		_, err := flightFactory.CreateMany(client.Context(), 3, func(f *flight) { f.Name = "LAX" })
 		if !db.IsUniqueViolation(err) {
 			t.Fatalf("CreateMany returned %v, want a unique violation", err)
@@ -96,7 +95,6 @@ func TestATestsClientsShareRandomValuesButKeepTheirClocks(t *testing.T) {
 	first := laraveltest.New(t, flights("sqlite::memory:"), laraveltest.RefreshDatabase)
 	second := laraveltest.New(t, flights("sqlite::memory:"), laraveltest.RefreshDatabase)
 
-	// Each client's faker counts from its own application's clock...
 	second.TravelTo(time.Date(2030, time.January, 1, 9, 0, 0, 0, time.UTC))
 	if year := second.Faker().Now().Year(); year != 2030 {
 		t.Errorf("the second client's faker says it's %d after the client traveled to 2030", year)
@@ -105,7 +103,6 @@ func TestATestsClientsShareRandomValuesButKeepTheirClocks(t *testing.T) {
 		t.Error("the first client's faker traveled with the second client")
 	}
 
-	// ...but the clients draw from one stream, so values don't repeat.
 	words := map[string]bool{}
 	for range 50 {
 		words[first.Make(flightFactory).Name] = true
@@ -115,8 +112,6 @@ func TestATestsClientsShareRandomValuesButKeepTheirClocks(t *testing.T) {
 		t.Errorf("100 flights from two clients have %d different names, want 100", len(words))
 	}
 
-	// The faker hashes with the application's hasher, which uses the
-	// test configuration's 4 rounds...
 	password := first.Faker().Password()
 	if cost, err := bcrypt.Cost([]byte(password)); err != nil || cost != 4 || !hash.Check("password", password) {
 		t.Errorf("the faker's password is %q, with cost %d (%v), want a 4-round hash of \"password\"", password, cost, err)

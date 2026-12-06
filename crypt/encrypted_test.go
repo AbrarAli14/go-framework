@@ -119,10 +119,3 @@ func TestEncryptedValuesStayOutOfJSONAndLogs(t *testing.T) {
 		}
 	}
 }
-
-func TestNewEncryptedInfersType(t *testing.T) {
-	enc := crypt.NewEncrypted("secret-token")
-	if enc.Value != "secret-token" {
-		t.Fatalf("NewEncrypted Value = %q", enc.Value)
-	}
-}

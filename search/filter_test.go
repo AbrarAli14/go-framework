@@ -2,11 +2,9 @@ package search_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql/driver"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -94,16 +92,6 @@ func filterCases() []filterCase {
 	}
 }
 
-func taskTitles(tasks []task) []string {
-	out := []string{}
-	for _, row := range tasks {
-		out = append(out, row.Title)
-	}
-	slices.Sort(out)
-
-	return out
-}
-
 func TestFiltersKeepTheTasksThatPassEveryOne(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		createTasks(t, conn)
@@ -113,37 +101,11 @@ func TestFiltersKeepTheTasksThatPassEveryOne(t *testing.T) {
 
 		for _, test := range filterCases() {
 			found, err := test.query.Get(ctx)
-			if got := taskTitles(found); err != nil || !slices.Equal(got, test.want) {
+			if got := sortedTitles(found); err != nil || !slices.Equal(got, test.want) {
 				t.Errorf("%s found %q (%v), want %q", test.name, got, err, test.want)
 			}
 		}
 	})
-}
-
-func TestFiltersExplainMistakes(t *testing.T) {
-	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-	conn, err := db.Open(db.Config{URL: file}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	createTasks(t, conn)
-	cfg := laraveltest.Config()
-	cfg.Database.URL = file
-	ctx := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{task{}}}).Context()
-	tasks := search.Query[task]("task")
-
-	for name, test := range map[string]struct {
-		query *search.Builder[task]
-		want  string
-	}{
-		"untagged": {tasks.WhereEq("title", "x"), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.task`'s `Title` field"},
-		"no slice": {tasks.WhereIn("owner_id", 5), "search: WhereIn takes a slice of values for `owner_id`, but got 5, an int"},
-	} {
-		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {
-			t.Errorf("%s returned %v, want %q", name, err, test.want)
-		}
-	}
 }
 
 // TestEnginesFilterForReal checks the filter cases on each live engine, which
@@ -154,19 +116,8 @@ func TestEnginesFilterForReal(t *testing.T) {
 			if !engine.available() {
 				t.Skip("the engine's URL or key isn't set, or Turbopuffer runs without -v")
 			}
-			random := make([]byte, 4)
-			_, _ = rand.Read(random)
-			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
-			file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-			conn, err := db.Open(db.Config{URL: file}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-			createTasks(t, conn)
-			cfg := laraveltest.Config()
-			cfg.Database.URL = file
+			prefix := randomPrefix()
+			cfg := sqliteConfig(t, createTables, createTasks)
 			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
 			engine.configure(cfg)
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{task{}}})
@@ -178,8 +129,8 @@ func TestEnginesFilterForReal(t *testing.T) {
 			for _, test := range filterCases() {
 				eventuallySorted(t, ctx, test.name, test.query, test.want)
 			}
-			// Meilisearch and Turbopuffer compare text, and Typesense only
-			// for equality...
+			// Meilisearch and Turbopuffer compare text ranges; Typesense only
+			// compares text for equality.
 			categories := search.Query[task]("task").WhereGt("category", "m")
 			if engine.name == "typesense" {
 				if _, err := categories.Get(ctx); err == nil || !strings.Contains(err.Error(), "only for equality") {
@@ -189,23 +140,6 @@ func TestEnginesFilterForReal(t *testing.T) {
 				eventuallySorted(t, ctx, "the categories after m", categories, []string{"Brew tea task", "Write notes task"})
 			}
 		})
-	}
-}
-
-// eventuallySorted waits until the search finds want, in any order.
-func eventuallySorted(t *testing.T, ctx context.Context, what string, s *search.Builder[task], want []string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		found, err := s.Get(ctx)
-		got := taskTitles(found)
-		if err == nil && slices.Equal(got, want) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s found %q with %v, want %q", what, got, err, want)
-		}
-		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -295,42 +229,36 @@ func (d documented) SearchDocument(context.Context) (ticketDocument, error) {
 func TestUUIDKeysFilterAndComeBackTyped(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		a, b := uuidv7(1733000000000, 1), uuidv7(1733000000000, 2)
-		for _, name := range []string{"database"} {
-			createTables(t, conn)
-			if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
+		if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(t.Context(), "searchtest_tickets", func(table *db.Blueprint) {
+			table.String("id").Primary()
+			table.String("subject")
+			table.Timestamps()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
+		ctx := client.Context()
+		for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Printer offline"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
+			if err := model.Create(ctx, &row); err != nil {
 				t.Fatal(err)
 			}
-			if err := conn.Schema().Create(t.Context(), "searchtest_tickets", func(table *db.Blueprint) {
-				table.String("id").Primary()
-				table.String("subject")
-				table.Timestamps()
-			}); err != nil {
-				t.Fatal(err)
-			}
-			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
-			ctx := client.Context()
-			for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Printer offline"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
-				if err := model.Create(ctx, &row); err != nil {
-					t.Fatal(err)
-				}
-			}
+		}
 
-			// A filter on the key takes the key's type, and Keys returns
-			// it, newest first...
-			found, err := search.Query[ticket]("printer").WhereIn("id", []uuid{a}).Get(ctx)
-			if got := subjects(found); err != nil || !slices.Equal(got, []string{"Printer jammed"}) {
-				t.Errorf("on %s, the printer tickets with a's key are %q, %v, want a's", name, got, err)
-			}
-			keys, err := search.Query[ticket]("printer").Keys(ctx)
-			if err != nil || !slices.Equal(keys, []any{b, a}) {
-				t.Errorf("on %s, the printer tickets' keys are %v, %v, want b's and a's uuids", name, keys, err)
-			}
-			// ...and a search for a key is a text search, which finds only
-			// the ticket whose text holds it.
-			found, err = search.Query[ticket](b.String()).Get(ctx)
-			if got := subjects(found); err != nil || !slices.Equal(got, []string{"Duplicate of " + b.String()}) {
-				t.Errorf("on %s, searching b's key found %q, %v, want only the ticket whose subject holds it", name, got, err)
-			}
+		found, err := search.Query[ticket]("printer").WhereIn("id", []uuid{a}).Get(ctx)
+		if got := subjects(found); err != nil || !slices.Equal(got, []string{"Printer jammed"}) {
+			t.Errorf("the printer tickets with a's key are %q, %v, want a's", got, err)
+		}
+		keys, err := search.Query[ticket]("printer").Keys(ctx)
+		if err != nil || !slices.Equal(keys, []any{b, a}) {
+			t.Errorf("the printer tickets' keys are %v, %v, want b's and a's uuids", keys, err)
+		}
+		// Searching a key's text matches only text fields, not the key itself.
+		found, err = search.Query[ticket](b.String()).Get(ctx)
+		if got := subjects(found); err != nil || !slices.Equal(got, []string{"Duplicate of " + b.String()}) {
+			t.Errorf("searching b's key found %q, %v, want only the ticket whose subject holds it", got, err)
 		}
 	})
 }

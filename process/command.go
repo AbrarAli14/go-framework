@@ -44,9 +44,10 @@ func (c *Command) String() string {
 		return c.Script
 	}
 
-	words := make([]string, 0, 1+len(c.Args))
-	for _, word := range append([]string{c.Program}, c.Args...) {
-		words = append(words, quote(word))
+	words := make([]string, 1+len(c.Args))
+	words[0] = quote(c.Program)
+	for i, arg := range c.Args {
+		words[i+1] = quote(arg)
 	}
 
 	return strings.Join(words, " ")

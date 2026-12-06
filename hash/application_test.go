@@ -17,8 +17,6 @@ import (
 	"go.laravel.com/web"
 )
 
-// hashPassword is a command that hashes a password with the application's
-// rounds.
 type hashPassword struct {
 	hashed *string
 }

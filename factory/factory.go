@@ -481,7 +481,6 @@ func (p parent) resolve(ctx context.Context, fake *Faker, recycled pool, how mod
 	return p.factory.createAny(ctx, fake, recycled)
 }
 
-// create builds the ith model, inserts it with insert, and finishes it.
 func (f *Factory[M]) create(ctx context.Context, fake *Faker, recycled pool, i int, states []func(m *M), before func(m *M) error, insert func(context.Context, *M) error) (M, error) {
 	m, err := f.build(ctx, fake, recycled, i, states, before, creating)
 	if err != nil {
@@ -586,7 +585,6 @@ func (p pool) with(more pool) pool {
 	return slices.Concat(p, more)
 }
 
-// pick returns one of the models of type t, at random.
 func (p pool) pick(t reflect.Type, fake *Faker) (any, bool) {
 	var models []reflect.Value
 	for _, v := range p {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -391,4 +392,4 @@ func cursorValueOf(v reflect.Value) (any, error) {
 	return nil, fmt.Errorf("a cursor can't hold a %s", v.Type())
 }
 
-var errNullCursor = fmt.Errorf("a row holds NULL in it, and a cursor can't place a row past NULL: order by columns that can't be NULL")
+var errNullCursor = errors.New("a row holds NULL in it, and a cursor can't place a row past NULL: order by columns that can't be NULL")

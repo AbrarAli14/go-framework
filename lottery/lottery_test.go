@@ -2,6 +2,7 @@ package lottery_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	laravel "go.laravel.com"
@@ -9,7 +10,6 @@ import (
 	"go.laravel.com/lottery"
 )
 
-// draws counts the wins of n draws at odds.
 func draws(ctx context.Context, odds lottery.Lottery, n int) int {
 	wins := 0
 	for range n {
@@ -56,10 +56,7 @@ func TestATestDecidesItsApplicationsDraws(t *testing.T) {
 	fixed := laraveltest.New(t, laravel.Options{}, laraveltest.Lottery(lottery.Fix(false, true, true))).Context()
 	got := []bool{lottery.Odds(1, 1).Draw(fixed), odds.Draw(fixed), odds.Draw(fixed), lottery.Odds(1, 1).Draw(fixed), odds.Draw(fixed)}
 	want := []bool{false, true, true, true, false}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("Fix(false, true, true) then chance gave %v, want %v", got, want)
-			break
-		}
+	if !slices.Equal(got, want) {
+		t.Errorf("Fix(false, true, true) then chance gave %v, want %v", got, want)
 	}
 }

@@ -75,8 +75,8 @@ func signMagnitude[N Number](integer N) (string, uint64) {
 
 func grouped(text string) string {
 	sign := ""
-	if text[0] == '-' {
-		sign, text = "-", text[1:]
+	if unsigned, ok := strings.CutPrefix(text, "-"); ok {
+		sign, text = "-", unsigned
 	}
 	whole, fraction, hasFraction := strings.Cut(text, ".")
 
@@ -89,7 +89,8 @@ func grouped(text string) string {
 		b.WriteRune(digit)
 	}
 	if hasFraction {
-		b.WriteString("." + fraction)
+		b.WriteByte('.')
+		b.WriteString(fraction)
 	}
 
 	return b.String()
@@ -162,7 +163,7 @@ func Abbreviate[N Number](n N) string {
 
 func scaled(n, step float64, units []string) string {
 	unit := 0
-	for math.Abs(n) >= step && unit < len(units)-1 {
+	for math.Abs(round(n, 1)) >= step && unit < len(units)-1 {
 		n /= step
 		unit++
 	}

@@ -13,7 +13,6 @@ import (
 	"go.laravel.com/laraveltest"
 )
 
-// sealToken is a command that encrypts a token with the application's key.
 type sealToken struct {
 	payload *string
 }

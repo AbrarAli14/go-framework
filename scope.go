@@ -231,8 +231,7 @@ func (a *appScope) ReportFailure(ctx context.Context, err error, attrs ...any) {
 // start at root, the scheme and host the request arrived at.
 type requestScope struct {
 	appScope
-	root string
-	// request is the request whose context carries this scope.
+	root    string
 	request *web.Request
 }
 

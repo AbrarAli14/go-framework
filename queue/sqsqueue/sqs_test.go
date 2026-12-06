@@ -2,6 +2,7 @@ package sqsqueue
 
 import (
 	"bufio"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -106,6 +107,42 @@ func TestALargePayloadOverflowsIntoTheCache(t *testing.T) {
 	job, err := d.Reserve(t.Context(), []string{name})
 	if err != nil || job == nil {
 		t.Fatalf("Reserve returned %v, %v", job, err)
+	}
+	if string(job.Payload()) != string(large) {
+		t.Errorf("Reserve returned a payload of %d bytes, want the %d pushed", len(job.Payload()), len(large))
+	}
+}
+
+// stoppingStore stops the worker as it reads a payload, as when SIGTERM
+// arrives while the cache answers.
+type stoppingStore struct {
+	cache.Store
+	stop context.CancelFunc
+}
+
+func (s stoppingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.stop()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return s.Store.Get(ctx, key)
+}
+
+func TestAJobReceivedAsTheWorkerStopsIsReturned(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	store := cache.New(stoppingStore{Store: cache.NewMemoryStore(), stop: stop}, "")
+	d := emulator(t, config.SQS{Overflow: true}, Options{Cache: store})
+	name := uniqueName("exports")
+	create(t, d, name)
+	large := []byte(`{"data":"` + strings.Repeat("x", maxMessage) + `"}`)
+	if err := d.Push(t.Context(), name, large, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := d.Reserve(ctx, []string{name})
+	if err != nil || job == nil {
+		t.Fatalf("Reserve returned %v, %v, want the job SQS handed out", job, err)
 	}
 	if string(job.Payload()) != string(large) {
 		t.Errorf("Reserve returned a payload of %d bytes, want the %d pushed", len(job.Payload()), len(large))

@@ -67,8 +67,7 @@ func (Global) FeatureScope() string {
 	return "__laravel_global"
 }
 
-// guestKey is the scope guests share, as Laravel's other implementations
-// store it.
+// guestKey is the storage key shared by all guest scopes.
 const guestKey = "__laravel_null"
 
 // Flag describes a feature with a stable name and a resolver function that

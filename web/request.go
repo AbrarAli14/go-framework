@@ -322,7 +322,7 @@ func hostname(host string) string {
 // hyphens, which url.Parse accepts as they are.
 func plainHost(host string) bool {
 	for i := range len(host) {
-		if c := host[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-') {
+		if c := host[i]; !isAlphanumeric(c) && c != '.' && c != '-' {
 			return false
 		}
 	}
@@ -422,11 +422,14 @@ func (r *Request) IsAJAX() bool {
 }
 
 // IsPrefetch reports whether the request is a browser prefetch (via X-Moz,
-// Purpose, or Sec-Purpose headers).
+// Purpose, or Sec-Purpose headers). Chrome sends a prerender as
+// Sec-Purpose: prefetch;prerender.
 func (r *Request) IsPrefetch() bool {
+	purpose, _, _ := strings.Cut(r.Header.Get("Sec-Purpose"), ";")
+
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
-		strings.EqualFold(r.Header.Get("Sec-Purpose"), "prefetch")
+		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
 }
 
 // ExpectsJSON reports whether the client expects a JSON response: the matched

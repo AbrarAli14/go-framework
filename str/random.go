@@ -104,7 +104,6 @@ func ULID() string {
 	return string(id[:])
 }
 
-// putMilliseconds writes the Unix time in milliseconds to b's 6 bytes.
 func putMilliseconds(b []byte) {
 	var ms [8]byte
 	binary.BigEndian.PutUint64(ms[:], uint64(time.Now().UnixMilli()))
@@ -124,7 +123,6 @@ func below(n int) int {
 	}
 }
 
-// shuffle puts items in a random order.
 func shuffle[T any](items []T) {
 	for i := len(items) - 1; i > 0; i-- {
 		j := below(i + 1)

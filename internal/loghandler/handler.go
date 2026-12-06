@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/internal/cloud"
@@ -53,16 +52,15 @@ func New(inner slog.Handler, options Options) slog.Handler {
 type handler struct {
 	slog.Handler
 
-	ungrouped  slog.Handler
-	grouped    []func(slog.Handler) slog.Handler
-	options    Options
-	eventGroup string
-	eventAttrs []attribute.KeyValue
+	ungrouped slog.Handler
+	grouped   []func(slog.Handler) slog.Handler
+	options   Options
+	events    telemetry.LogEvents
 }
 
 func (h handler) Handle(ctx context.Context, record slog.Record) error {
 	if h.options.SpanEvents {
-		ctx = telemetry.AddLogEvent(ctx, record, h.eventGroup, h.eventAttrs)
+		ctx = h.events.Add(ctx, record)
 	}
 	attrs := h.contextAttrs(ctx)
 	switch {
@@ -113,7 +111,7 @@ func (h handler) contextAttrs(ctx context.Context) []slog.Attr {
 
 func (h handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if h.options.SpanEvents {
-		h.eventAttrs = append(slices.Clip(h.eventAttrs), telemetry.EventAttrs(h.eventGroup, attrs...)...)
+		h.events = h.events.WithAttrs(attrs)
 	}
 	if len(h.grouped) == 0 {
 		h.Handler = h.Handler.WithAttrs(attrs)
@@ -130,7 +128,7 @@ func (h handler) WithGroup(name string) slog.Handler {
 		return h
 	}
 	if h.options.SpanEvents {
-		h.eventGroup = telemetry.JoinGroup(h.eventGroup, name)
+		h.events = h.events.WithGroup(name)
 	}
 
 	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })

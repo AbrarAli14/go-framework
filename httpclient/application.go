@@ -246,6 +246,12 @@ func EnsureSuccessful() *Client {
 	return application().EnsureSuccessful()
 }
 
+// RedactURL returns an application-scoped [Client] configured with
+// [Client.RedactURL].
+func RedactURL() *Client {
+	return application().RedactURL()
+}
+
 // BeforeSending returns an application-scoped [Client] configured with
 // [Client.BeforeSending].
 func BeforeSending(hook func(req *http.Request) error) *Client {

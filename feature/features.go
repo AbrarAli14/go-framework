@@ -319,7 +319,6 @@ func (s Scoped[S]) Active[V any](ctx context.Context, flag *Flag[S, V]) (bool, e
 	return active(flag.value(ctx, owned(ctx, "feature.Scoped.Active", flag), s.scope))
 }
 
-// active reports whether a feature's value is active.
 func active[V any](value V, err error) (bool, error) {
 	return err == nil && !isZero(value), err
 }
@@ -394,42 +393,37 @@ func (s Scoped[S]) All(ctx context.Context) (map[string]any, error) {
 
 func all[S Scope](ctx context.Context, f *Features, scope S) (map[string]any, error) {
 	values := map[string]any{}
-	type missing struct {
-		flag Definition
-		key  string
-	}
-	var wanted []missing
-	var names, keys []string
+	var wanted []Definition
+	var names []string
+	var key string
 	for _, flag := range f.shared.defined {
 		if flag.scope() != reflect.TypeFor[S]() {
 			continue
 		}
-		value, key, decided := flag.lookupAny(ctx, f, scope)
+		value, k, decided := flag.lookupAny(ctx, f, scope)
 		if decided {
 			values[flag.Name()] = shown(value)
 			continue
 		}
-		wanted = append(wanted, missing{flag, key})
+		wanted = append(wanted, flag)
 		names = append(names, flag.Name())
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
+		key = k
 	}
 	if len(wanted) == 0 {
 		return values, nil
 	}
 
-	stored, err := f.shared.store.Get(ctx, names, keys)
+	stored, err := f.shared.store.Get(ctx, names, []string{key})
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range wanted {
-		raw, found := stored[Pair{Feature: m.flag.Name(), Scope: m.key}]
-		value, err := m.flag.settleAny(ctx, f, scope, m.key, raw, found)
+	for _, flag := range wanted {
+		raw, found := stored[Pair{Feature: flag.Name(), Scope: key}]
+		value, err := flag.settleAny(ctx, f, scope, key, raw, found)
 		if err != nil {
 			return nil, err
 		}
-		values[m.flag.Name()] = shown(value)
+		values[flag.Name()] = shown(value)
 	}
 
 	return values, nil
@@ -554,10 +548,6 @@ type memo struct {
 func (m *memo) get[V any](feature, scope string) (V, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.values == nil {
-		var zero V
-		return zero, false
-	}
 	value, ok := m.values[Pair{feature, scope}]
 	typed, _ := value.(V)
 

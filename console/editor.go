@@ -272,12 +272,9 @@ func (c *Console) finish(rows int, question, answer string, cancelled bool) {
 		tone = terminal.Error
 	}
 	question = tone.Paint("›", c.colors.stderr) + " " + question
-	if cancelled || answer == "" {
-		fmt.Fprintf(&b, "%s\r\n", question)
-	} else {
-		lines := strings.Split(answer, "\n")
-		fmt.Fprintf(&b, "%s\r\n", question)
-		for _, line := range lines {
+	fmt.Fprintf(&b, "%s\r\n", question)
+	if !cancelled && answer != "" {
+		for line := range strings.SplitSeq(answer, "\n") {
 			fmt.Fprintf(&b, "  %s\r\n", terminal.Muted.Paint(line, c.colors.stderr))
 		}
 	}

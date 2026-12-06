@@ -104,6 +104,170 @@ func (s *seedOnce) String() string {
 	return "`" + strings.Join(s.names, "`, `") + "`"
 }
 
+// AssertDatabaseHas fails the test unless table contains at least one row
+// matching all column values in values, and returns c for chaining. A nil
+// value matches SQL NULL. On failure, the message prints up to the first five
+// rows of table.
+func (c *Client) AssertDatabaseHas(table string, values db.Values) *Client {
+	c.t.Helper()
+
+	if c.count(table, values) == 0 {
+		c.t.Errorf("no row in %s has %s\n%s", table, describe(values), c.rows(table))
+	}
+
+	return c
+}
+
+// AssertDatabaseMissing fails the test if table contains any row matching all
+// column values in values, and returns c for chaining.
+func (c *Client) AssertDatabaseMissing(table string, values db.Values) *Client {
+	c.t.Helper()
+
+	if n := c.count(table, values); n > 0 {
+		c.t.Errorf("%d rows in %s have %s, want none\n%s", n, table, describe(values), c.rows(table))
+	}
+
+	return c
+}
+
+// AssertDatabaseCount fails the test unless table contains exactly count rows,
+// and returns c for chaining.
+func (c *Client) AssertDatabaseCount(table string, count int) *Client {
+	c.t.Helper()
+
+	if n := c.count(table, nil); n != count {
+		c.t.Errorf("%s has %d rows, want %d", table, n, count)
+	}
+
+	return c
+}
+
+// AssertDatabaseEmpty fails the test if table contains any rows, and returns c
+// for chaining.
+func (c *Client) AssertDatabaseEmpty(table string) *Client {
+	c.t.Helper()
+
+	if n := c.count(table, nil); n > 0 {
+		c.t.Errorf("%s has %d rows, want none\n%s", table, n, c.rows(table))
+	}
+
+	return c
+}
+
+// OnConnection returns a copy of c whose database assertions and
+// [Client.Context] target the named database connection from
+// config.Database.Connections instead of the default connection:
+//
+//	client.OnConnection("reporting").AssertDatabaseCount("audits", 1)
+//
+// HTTP requests sent through the returned client still route queries to
+// whichever connections their handlers choose. [RefreshDatabase] wraps only
+// the default connection in a test transaction.
+func (c *Client) OnConnection(name string) *Client {
+	clone := *c
+	clone.contexts = append(slices.Clip(c.contexts), func(ctx context.Context) context.Context {
+		return db.Connection(ctx, name)
+	})
+
+	return &clone
+}
+
+// Seed runs the named application seeders (or every seeder when names is
+// empty, matching db:seed) inside the client's transaction and returns c for
+// chaining, so seeded rows roll back when the test ends:
+//
+//	client.Seed("posts").Get("/archive").AssertSee("Archive")
+//
+// Seed requires [RefreshDatabase] so tests cannot accidentally write seed data
+// to a development database. It fails the test if no test transaction is
+// active or if any seeder returns an error.
+func (c *Client) Seed(names ...string) *Client {
+	c.t.Helper()
+
+	if !db.From(c.Context()).InTransaction() {
+		c.t.Fatal("laraveltest: Seed needs RefreshDatabase, so a test can't write seed data to your development database")
+	}
+	if err := c.app.Seed(c.Context(), names...); err != nil {
+		c.t.Fatalf("laraveltest: %v", err)
+	}
+
+	return c
+}
+
+func (c *Client) count(table string, values db.Values) int {
+	c.t.Helper()
+
+	query := db.Table(table)
+	for column, value := range values {
+		query = query.Where(column, "=", value)
+	}
+	n, err := query.Count(c.Context())
+	if err != nil {
+		c.t.Fatalf("counting the rows of %s: %v", table, err)
+	}
+
+	return n
+}
+
+// rows describes up to five of the table's rows, for a failure message.
+func (c *Client) rows(table string) string {
+	ctx := c.Context()
+	sql, args, err := db.Table(table).Limit(5).ToSQL(ctx)
+	if err != nil {
+		return ""
+	}
+	rows, err := db.From(ctx).QueryContext(ctx, sql, args...)
+	if err != nil {
+		return "the table couldn't be read: " + err.Error()
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for rows.Next() {
+		cells := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range cells {
+			pointers[i] = &cells[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return ""
+		}
+		row := db.Values{}
+		for i, column := range columns {
+			row[column] = cells[i]
+		}
+		lines = append(lines, "  "+describe(row))
+	}
+	if len(lines) == 0 {
+		return "the table is empty"
+	}
+
+	return "its first rows are:\n" + strings.Join(lines, "\n")
+}
+
+// describe writes values as column=value pairs in column order.
+func describe(values db.Values) string {
+	columns := slices.Sorted(maps.Keys(values))
+
+	pairs := make([]string, len(columns))
+	for i, column := range columns {
+		value := values[column]
+		switch v := value.(type) {
+		case nil:
+			value = "NULL"
+		case []byte:
+			value = string(v)
+		}
+		pairs[i] = fmt.Sprintf("%s=%v", column, value)
+	}
+
+	return strings.Join(pairs, " ")
+}
+
 // seeding is how New refreshes a test's database: with the test's SeedOnce
 // seeders, on the application that options describe.
 type seeding struct {
@@ -143,7 +307,8 @@ func seedingOf(t testing.TB, options laravel.Options, with []Option) *seeding {
 func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitConfig bool) (seededOnce bool) {
 	t.Helper()
 
-	databaseURL, given := testDatabaseURL(t, options, explicitConfig)
+	cfg := configured(options)
+	databaseURL, given := testDatabaseURL(t, cfg.Database, options.Env, explicitConfig)
 	// The migrations include the packages', which the application adds
 	// itself once it is built.
 	migrations, err := laravel.Migrations(*options)
@@ -152,7 +317,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	withPackages := *options
 	withPackages.Migrations = migrations
-	schema, err := testSchema(options)
+	schema, err := schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(cfg.Database.Default, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,13 +364,6 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	return seededOnce
 }
 
-// testSchema returns the schema dump of the default connection, which a
-// test database loads before the migrations that are still pending, or nil
-// when there's none.
-func testSchema(options *laravel.Options) (*db.SchemaDump, error) {
-	return schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(configured(options).Database.Default, "default"))
-}
-
 // useDatabase makes the database at databaseURL the default database of the
 // application that options describe. New makes the connection that
 // Database.Default names the default database, so that connection gets the
@@ -215,14 +373,16 @@ func useDatabase(options *laravel.Options, databaseURL string) {
 	cfg.Database.URL = databaseURL
 	options.Config = &cfg
 
-	if name := configured(options).Database.Default; name != "" {
-		configureLast(options, func(cfg *config.Config) {
-			cfg.Database.Connections = maps.Clone(cfg.Database.Connections)
-			connection := cfg.Database.Connections[name]
-			connection.URL, connection.WriteURL, connection.ReadHosts = databaseURL, "", nil
-			cfg.Database.Connections[name] = connection
-		})
-	}
+	configureLast(options, func(cfg *config.Config) {
+		name := cfg.Database.Default
+		if name == "" {
+			return
+		}
+		cfg.Database.Connections = maps.Clone(cfg.Database.Connections)
+		connection := cfg.Database.Connections[name]
+		connection.URL, connection.WriteURL, connection.ReadHosts = databaseURL, "", nil
+		cfg.Database.Connections[name] = connection
+	})
 }
 
 // configured returns the application's configuration as New builds it, with
@@ -240,14 +400,10 @@ func configured(options *laravel.Options) config.Config {
 // testDatabaseURL returns the URL of the test database, and whether
 // options.Config gave it explicitly. The database is the connection that
 // Database.Default names, or else DATABASE_URL's, so it's always the
-// connection whose dump testSchema returns.
-//
-// The connections are those of options.Config after
-// [laravel.Options.Configure], since an application defines them there.
-func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool) (string, bool) {
+// connection whose schema dump refresh loads.
+func testDatabaseURL(t testing.TB, database config.Database, env *config.Env, explicitConfig bool) (string, bool) {
 	t.Helper()
 
-	database := configured(options).Database
 	given := database.URL
 	switch {
 	case database.Default != "":
@@ -262,7 +418,7 @@ func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool
 			t.Fatalf("laraveltest: RefreshDatabase needs a database: set the URL of connection `%s` in config.Database.Connections", database.Default)
 		}
 	case given == "":
-		given = options.Env.String("DATABASE_URL", "")
+		given = env.String("DATABASE_URL", "")
 	}
 
 	switch {
@@ -600,168 +756,4 @@ func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
 	return db.Transaction(app.Context(ctx), func(ctx context.Context) error {
 		return app.Seed(ctx, seeds.once.names...)
 	})
-}
-
-// AssertDatabaseHas fails the test unless table contains at least one row
-// matching all column values in values, and returns c for chaining. A nil
-// value matches SQL NULL. On failure, the message prints up to the first five
-// rows of table.
-func (c *Client) AssertDatabaseHas(table string, values db.Values) *Client {
-	c.t.Helper()
-
-	if c.count(table, values) == 0 {
-		c.t.Errorf("no row in %s has %s\n%s", table, describe(values), c.rows(table))
-	}
-
-	return c
-}
-
-// AssertDatabaseMissing fails the test if table contains any row matching all
-// column values in values, and returns c for chaining.
-func (c *Client) AssertDatabaseMissing(table string, values db.Values) *Client {
-	c.t.Helper()
-
-	if n := c.count(table, values); n > 0 {
-		c.t.Errorf("%d rows in %s have %s, want none\n%s", n, table, describe(values), c.rows(table))
-	}
-
-	return c
-}
-
-// AssertDatabaseCount fails the test unless table contains exactly count rows,
-// and returns c for chaining.
-func (c *Client) AssertDatabaseCount(table string, count int) *Client {
-	c.t.Helper()
-
-	if n := c.count(table, nil); n != count {
-		c.t.Errorf("%s has %d rows, want %d", table, n, count)
-	}
-
-	return c
-}
-
-// AssertDatabaseEmpty fails the test if table contains any rows, and returns c
-// for chaining.
-func (c *Client) AssertDatabaseEmpty(table string) *Client {
-	c.t.Helper()
-
-	if n := c.count(table, nil); n > 0 {
-		c.t.Errorf("%s has %d rows, want none\n%s", table, n, c.rows(table))
-	}
-
-	return c
-}
-
-// OnConnection returns a copy of c whose database assertions and
-// [Client.Context] target the named database connection from
-// config.Database.Connections instead of the default connection:
-//
-//	client.OnConnection("reporting").AssertDatabaseCount("audits", 1)
-//
-// HTTP requests sent through the returned client still route queries to
-// whichever connections their handlers choose. [RefreshDatabase] wraps only
-// the default connection in a test transaction.
-func (c *Client) OnConnection(name string) *Client {
-	clone := *c
-	clone.contexts = append(slices.Clip(c.contexts), func(ctx context.Context) context.Context {
-		return db.Connection(ctx, name)
-	})
-
-	return &clone
-}
-
-// Seed runs the named application seeders (or every seeder when names is
-// empty, matching db:seed) inside the client's transaction and returns c for
-// chaining, so seeded rows roll back when the test ends:
-//
-//	client.Seed("posts").Get("/archive").AssertSee("Archive")
-//
-// Seed requires [RefreshDatabase] so tests cannot accidentally write seed data
-// to a development database. It fails the test if no test transaction is
-// active or if any seeder returns an error.
-func (c *Client) Seed(names ...string) *Client {
-	c.t.Helper()
-
-	if !db.From(c.Context()).InTransaction() {
-		c.t.Fatal("laraveltest: Seed needs RefreshDatabase, so a test can't write seed data to your development database")
-	}
-	if err := c.app.Seed(c.Context(), names...); err != nil {
-		c.t.Fatalf("laraveltest: %v", err)
-	}
-
-	return c
-}
-
-func (c *Client) count(table string, values db.Values) int {
-	c.t.Helper()
-
-	query := db.Table(table)
-	for column, value := range values {
-		query = query.Where(column, "=", value)
-	}
-	n, err := query.Count(c.Context())
-	if err != nil {
-		c.t.Fatalf("counting the rows of %s: %v", table, err)
-	}
-
-	return n
-}
-
-// rows describes up to five of the table's rows, for a failure message.
-func (c *Client) rows(table string) string {
-	ctx := c.Context()
-	sql, args, err := db.Table(table).Limit(5).ToSQL(ctx)
-	if err != nil {
-		return ""
-	}
-	rows, err := db.From(ctx).QueryContext(ctx, sql, args...)
-	if err != nil {
-		return "the table couldn't be read: " + err.Error()
-	}
-	defer rows.Close()
-
-	columns, err := rows.Columns()
-	if err != nil {
-		return ""
-	}
-	var lines []string
-	for rows.Next() {
-		cells := make([]any, len(columns))
-		pointers := make([]any, len(columns))
-		for i := range cells {
-			pointers[i] = &cells[i]
-		}
-		if err := rows.Scan(pointers...); err != nil {
-			return ""
-		}
-		row := db.Values{}
-		for i, column := range columns {
-			row[column] = cells[i]
-		}
-		lines = append(lines, "  "+describe(row))
-	}
-	if len(lines) == 0 {
-		return "the table is empty"
-	}
-
-	return "its first rows are:\n" + strings.Join(lines, "\n")
-}
-
-// describe writes values as column=value pairs in column order.
-func describe(values db.Values) string {
-	columns := slices.Sorted(maps.Keys(values))
-
-	pairs := make([]string, len(columns))
-	for i, column := range columns {
-		value := values[column]
-		switch v := value.(type) {
-		case nil:
-			value = "NULL"
-		case []byte:
-			value = string(v)
-		}
-		pairs[i] = fmt.Sprintf("%s=%v", column, value)
-	}
-
-	return strings.Join(pairs, " ")
 }

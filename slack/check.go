@@ -128,7 +128,7 @@ func (c *check) choices(what, placeholder string, options []Option, most int) {
 func (c *check) picker(placeholder string, action Action) {
 	c.length("a menu's placeholder", placeholder, 150)
 	encoded := encode(action)
-	c.action("a menu's action", encoded, encoded.name+"#"+encoded.json, 255)
+	c.action("a menu's action", encoded, encoded.pickerID(), 255)
 }
 
 // action checks an action, which serializes into what the element carries.

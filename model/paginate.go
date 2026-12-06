@@ -32,7 +32,6 @@ func (b *Builder[T]) CursorPaginate(ctx context.Context, page pagination.Page) (
 	return b.query.CursorPaginateFunc(b.context(ctx), page, b.page)
 }
 
-// page reads a page's models as Get reads any query's models.
 func (b *Builder[T]) page(ctx context.Context, q *db.Query) ([]T, error) {
 	return b.with(q).Get(ctx)
 }

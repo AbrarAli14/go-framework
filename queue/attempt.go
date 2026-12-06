@@ -112,8 +112,7 @@ type Attempt struct {
 	appended  []link
 	added     []link
 	cancel    bool
-	// queue is the queue that builds the jobs it adds.
-	q *Queue
+	q         *Queue
 	// errs are the jobs that couldn't be added.
 	errs []error
 }
@@ -299,19 +298,19 @@ func failure(err error, retry bool) result {
 // ended reads what a job's error asks for: success, a release, a deletion,
 // or a failure, and whether a failure may be retried.
 func ended(err error) result {
-	var r *released
-	var f *failed
-	var undecodable *UndecodableError
-	switch {
-	case err == nil:
+	if err == nil {
 		return result{kind: ranSucceeded}
-	case errors.As(err, &r):
+	}
+	if r, ok := errors.AsType[*released](err); ok {
 		return result{kind: ranReleased, delay: r.delay}
-	case errors.Is(err, errDeleted):
+	}
+	if errors.Is(err, errDeleted) {
 		return result{kind: ranDeleted}
-	case errors.As(err, &f):
+	}
+	if f, ok := errors.AsType[*failed](err); ok {
 		return failure(f.err, false)
-	case errors.As(err, &undecodable):
+	}
+	if _, ok := errors.AsType[*UndecodableError](err); ok {
 		return failure(err, false)
 	}
 

@@ -74,9 +74,9 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
-		var remembered remembered
-		if json.Unmarshal([]byte(sent.Value), &remembered) == nil {
-			g.sent = &remembered
+		var parsed remembered
+		if json.Unmarshal([]byte(sent.Value), &parsed) == nil {
+			g.sent = &parsed
 		}
 	}
 	user, acting := actingAs[U](r.Context())
@@ -97,6 +97,80 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	return res
+}
+
+// Attempt verifies login (such as an email address) and password, logs the
+// user into the session, and optionally issues a remember cookie when remember
+// is true:
+//
+//	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
+//		return web.Fail(err)
+//	}
+//
+//	return auth.RedirectIntended("/dashboard")
+//
+// If credentials do not match, Attempt returns a [*web.InputError] with "These
+// credentials do not match our records." attached to [Session.Username]
+// ("email" by default), so browsers redirect back to the login form. Checking a
+// wrong password takes the same time as an unknown identifier.
+//
+// On success, Attempt regenerates the session ID and upgrades the stored
+// password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
+// returns an error on routes without [Session], and panics if r has no
+// authentication guard.
+func Attempt(r *web.Request, login, password string, remember bool) error {
+	return currentOf(r.Context()).attempt(r.Context(), login, password, remember)
+}
+
+// Validate verifies login and password and returns the matching user without
+// starting a session, or nil if the credentials do not match. Pair Validate
+// with [Login] when you need custom handling for failed attempts or multi-step
+// sign-in flows. Validate upgrades outdated password hashes and works on both
+// session and stateless routes using the application's configured [Users]
+// provider.
+func Validate[U any](r *web.Request, login, password string) (*U, error) {
+	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
+		return g.accounts.validate(r.Context(), login, password)
+	}
+
+	return accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}.validate(r.Context(), login, password)
+}
+
+// Login authenticates an existing user into the session without checking a
+// password, such as immediately after registration or social login. When
+// remember is true, Login also issues a remember cookie. It returns an error
+// on routes without [Session], and panics if r has no authentication guard for
+// type U.
+func Login[U any](r *web.Request, user *U, remember bool) error {
+	return guardOf[U](r.Context()).login(r.Context(), user, remember)
+}
+
+// Logout signs the current user out, rotates their remember token to
+// invalidate remember cookies on all devices, clears the remember cookie on
+// the response, and invalidates the session (regenerating its ID and CSRF
+// token). It returns an error on routes without [Session], and panics if r has
+// no authentication guard.
+func Logout(r *web.Request) error {
+	return currentOf(r.Context()).logout(r.Context())
+}
+
+// CheckPassword reports whether password matches the authenticated user's
+// stored bcrypt hash. It returns false for guests and panics if r has no
+// authentication guard.
+func CheckPassword(r *web.Request, password string) bool {
+	return currentOf(r.Context()).checkPassword(password)
+}
+
+// UpdatePassword hashes password and stores it for the authenticated user. The
+// current session stays signed in while every other session and remember cookie
+// stops working. Session stores that track sessions by user ID (such as the
+// database driver) also delete the user's other sessions immediately. Calling
+// UpdatePassword with the user's current password still generates a new hash
+// and logs out other devices. It returns [ErrUnauthenticated] for a guest, an
+// error on routes without [Session], and panics if r has no authentication
+// guard.
+func UpdatePassword(r *web.Request, password string) error {
+	return currentOf(r.Context()).updatePassword(r.Context(), password)
 }
 
 // accounts finds and updates users of type U, and signs and hashes for
@@ -134,8 +208,6 @@ func accountsOf[U any](r *web.Request) (accounts[U], error) {
 	return newAccounts[U](r, "email")
 }
 
-// newAccounts returns the application's accounts of type U, whose
-// ModelUsers find users by the username column.
 func newAccounts[U any](r *web.Request, username string) (accounts[U], error) {
 	encrypter, err := crypt.From(r)
 	if err != nil {
@@ -143,6 +215,36 @@ func newAccounts[U any](r *web.Request, username string) (accounts[U], error) {
 	}
 
 	return accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
+}
+
+// validate returns the user whose login and password match, or nil. A user
+// whose hash has other rounds than BCRYPT_ROUNDS gets a new one.
+func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
+	user, err := a.users.FindForLogin(ctx, login)
+	if err != nil {
+		return nil, err
+	}
+	hashed := ""
+	if user != nil {
+		hashed = fieldsOf(user).password()
+	}
+	if !a.hasher.CheckLogin(password, hashed) {
+		return nil, nil
+	}
+
+	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
+		rehashed, err := a.hasher.Make(password)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.users.UpdatePassword(ctx, user, rehashed); err != nil {
+			return nil, err
+		}
+
+		return a.users.Find(ctx, fieldsOf(user).id())
+	}
+
+	return user, nil
 }
 
 // remembered is the remember cookie's value.
@@ -174,7 +276,6 @@ type guard[U any] struct {
 	queued *http.Cookie
 }
 
-// currentUser returns a copy of the logged-in user, or nil for a guest.
 func (g *guard[U]) currentUser() *U {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -229,7 +330,6 @@ func (g *guard[U]) load(ctx context.Context) (*U, error) {
 	return user, nil
 }
 
-// rememberedBy reports whether the remember cookie is the user's.
 func (g *guard[U]) rememberedBy(user *U, sent *remembered) bool {
 	token := fieldsOf(user).rememberToken()
 	matches := token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(sent.Token)) == 1
@@ -250,7 +350,10 @@ func (g *guard[U]) set(user *U) {
 	g.user = user
 }
 
-// userID returns the logged-in user's ID as text, or "" for a guest.
+func (g *guard[U]) userType() string {
+	return typeName[U]()
+}
+
 func (g *guard[U]) userID() string {
 	g.mu.Lock()
 	user := g.user
@@ -261,36 +364,6 @@ func (g *guard[U]) userID() string {
 	}
 
 	return fieldsOf(user).id()
-}
-
-// validate returns the user whose login and password match, or nil. A user
-// whose hash has other rounds than BCRYPT_ROUNDS gets a new one.
-func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
-	user, err := a.users.FindForLogin(ctx, login)
-	if err != nil {
-		return nil, err
-	}
-	hashed := ""
-	if user != nil {
-		hashed = fieldsOf(user).password()
-	}
-	if !a.hasher.CheckLogin(password, hashed) {
-		return nil, nil
-	}
-
-	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
-		rehashed, err := a.hasher.Make(password)
-		if err != nil {
-			return nil, err
-		}
-		if err := a.users.UpdatePassword(ctx, user, rehashed); err != nil {
-			return nil, err
-		}
-
-		return a.users.Find(ctx, fieldsOf(user).id())
-	}
-
-	return user, nil
 }
 
 func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool) error {
@@ -494,81 +567,6 @@ func hmacSHA256(key []byte, value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// newToken returns a random remember token.
 func newToken() string {
 	return rand.Text() + rand.Text()
-}
-
-// Attempt verifies login (such as an email address) and password, logs the
-// user into the session, and optionally issues a remember cookie when remember
-// is true:
-//
-//	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
-//		return web.Fail(err)
-//	}
-//
-//	return auth.RedirectIntended("/dashboard")
-//
-// If credentials do not match, Attempt returns a [*web.InputError] with "These
-// credentials do not match our records." attached to [Session.Username]
-// ("email" by default), so browsers redirect back to the login form. Checking a
-// wrong password takes the same time as an unknown identifier.
-//
-// On success, Attempt regenerates the session ID and upgrades the stored
-// password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
-// returns an error on routes without [Session], and panics if r has no
-// authentication guard.
-func Attempt(r *web.Request, login, password string, remember bool) error {
-	return currentOf(r.Context()).attempt(r.Context(), login, password, remember)
-}
-
-// Validate verifies login and password and returns the matching user without
-// starting a session, or nil if the credentials do not match. Pair Validate
-// with [Login] when you need custom handling for failed attempts or multi-step
-// sign-in flows. Validate upgrades outdated password hashes and works on both
-// session and stateless routes using the application's configured [Users]
-// provider.
-func Validate[U any](r *web.Request, login, password string) (*U, error) {
-	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
-		return g.accounts.validate(r.Context(), login, password)
-	}
-
-	return accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}.validate(r.Context(), login, password)
-}
-
-// Login authenticates an existing user into the session without checking a
-// password, such as immediately after registration or social login. When
-// remember is true, Login also issues a remember cookie. It returns an error
-// on routes without [Session], and panics if r has no authentication guard for
-// type U.
-func Login[U any](r *web.Request, user *U, remember bool) error {
-	return guardOf[U](r.Context()).login(r.Context(), user, remember)
-}
-
-// Logout signs the current user out, rotates their remember token to
-// invalidate remember cookies on all devices, clears the remember cookie on
-// the response, and invalidates the session (regenerating its ID and CSRF
-// token). It returns an error on routes without [Session], and panics if r has
-// no authentication guard.
-func Logout(r *web.Request) error {
-	return currentOf(r.Context()).logout(r.Context())
-}
-
-// CheckPassword reports whether password matches the authenticated user's
-// stored bcrypt hash. It returns false for guests and panics if r has no
-// authentication guard.
-func CheckPassword(r *web.Request, password string) bool {
-	return currentOf(r.Context()).checkPassword(password)
-}
-
-// UpdatePassword hashes password and stores it for the authenticated user. The
-// current session stays signed in while every other session and remember cookie
-// stops working. Session stores that track sessions by user ID (such as the
-// database driver) also delete the user's other sessions immediately. Calling
-// UpdatePassword with the user's current password still generates a new hash
-// and logs out other devices. It returns [ErrUnauthenticated] for a guest, an
-// error on routes without [Session], and panics if r has no authentication
-// guard.
-func UpdatePassword(r *web.Request, password string) error {
-	return currentOf(r.Context()).updatePassword(r.Context(), password)
 }

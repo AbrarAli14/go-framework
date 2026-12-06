@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -189,7 +190,103 @@ func TestRowsScanIntoStructsBySnakeCaseColumns(t *testing.T) {
 		if len(embedded) != 3 || embedded[1].ID != posts[1].ID || embedded[1].Title != "Popular" || embedded[1].Counts == nil || embedded[1].Votes != 99 {
 			t.Errorf("scanned %+v, want the embedded structs' columns", embedded)
 		}
+
+		type Shadowed struct {
+			post
+			Title string
+		}
+		shadowed, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[Shadowed](t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(shadowed) != 3 || shadowed[1].ID != posts[1].ID || shadowed[1].Title != "Popular" {
+			t.Errorf("scanned %+v, want the title in the field that shadows the embedded one", shadowed)
+		}
+
+		type ShadowedFirst struct {
+			Title string
+			post
+		}
+		first, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[ShadowedFirst](t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(first) != 3 || first[1].Title != "Popular" {
+			t.Errorf("scanned %+v, want the title in the field that shadows the embedded one", first)
+		}
 	})
+}
+
+func TestFieldsShadowEmbeddedColumnsByEmbeddingDepth(t *testing.T) {
+	type Money struct {
+		Amount int64
+	}
+	type Base struct {
+		PriceAmount int64
+	}
+	type EmbedAfterBase struct {
+		Base
+		Price Money `db:",embed"`
+	}
+	type EmbedBeforeBase struct {
+		Price Money `db:",embed"`
+		Base
+	}
+	type EmbeddedMoney struct {
+		Price Money `db:",embed"`
+	}
+	type DirectOverEmbeddedMoney struct {
+		EmbeddedMoney
+		PriceAmount int64
+	}
+	type Deep struct {
+		Title string
+	}
+	type Mid struct {
+		Deep
+	}
+	type Shallow struct {
+		Title string
+	}
+	type ShallowerEmbedWins struct {
+		Mid
+		Shallow
+	}
+
+	cases := []struct {
+		name string
+		typ  reflect.Type
+		want []db.Field
+	}{
+		{
+			name: "direct db:,embed shadows anonymous embedded field declared first",
+			typ:  reflect.TypeFor[EmbedAfterBase](),
+			want: []db.Field{{Column: "price_amount", Index: []int{1, 0}}},
+		},
+		{
+			name: "direct db:,embed declared first beats anonymous embedded field",
+			typ:  reflect.TypeFor[EmbedBeforeBase](),
+			want: []db.Field{{Column: "price_amount", Index: []int{0, 0}}},
+		},
+		{
+			name: "direct field shadows db:,embed inside anonymous embedded struct",
+			typ:  reflect.TypeFor[DirectOverEmbeddedMoney](),
+			want: []db.Field{{Column: "price_amount", Index: []int{1}}},
+		},
+		{
+			name: "shallower anonymous embed shadows deeper anonymous embed",
+			typ:  reflect.TypeFor[ShallowerEmbedWins](),
+			want: []db.Field{{Column: "title", Index: []int{1, 0}}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if diff := cmp.Diff(tc.want, db.Fields(tc.typ)); diff != "" {
+				t.Errorf("db.Fields(%s) mismatch (-want +got):\n%s", tc.typ.Name(), diff)
+			}
+		})
+	}
 }
 
 func TestAFieldWithoutAColumnFailsAQueryThatReadsEveryColumn(t *testing.T) {
@@ -750,6 +847,31 @@ func TestAggregatesOfJoinedRowsReadTheNamedTablesColumn(t *testing.T) {
 	})
 }
 
+func TestCountPaginateAndPluckLeaveTheQueryAsItWas(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		both := joinedAuthors(t, conn).Select("dbtest_posts.id", "dbtest_users.id")
+		want, _, err := both.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := both.Distinct().Count(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := both.Distinct().OrderBy("dbtest_posts.id").Paginate[Post](ctx, pagination.Page{Size: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := both.UnionAll(both).Pluck[int64](ctx, "dbtest_users.id"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, _, err := both.ToSQL(ctx); err != nil || got != want {
+			t.Errorf("after Count, Paginate and Pluck, the query is %s (%v), want %s", got, err, want)
+		}
+	})
+}
+
 func TestReadingAColumnTheRowsLackFails(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1019,6 +1141,51 @@ func TestStatementSavepointsCommitsAfterAHandledFailedStatement(t *testing.T) {
 	}
 }
 
+func TestSelectStarKeepsWorkingOnPostgresAfterAColumnIsAdded(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	// One connection, so each query reuses the statement it prepared before
+	// the migration, as a connection that a rolling deploy left open does.
+	conn, err := db.Open(db.Config{URL: createDatabase(t, url), MaxConnections: 1}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+	for _, statement := range []string{
+		"create table songs (id bigint primary key, title varchar(255) not null)",
+		"insert into songs values (1, 'One'), (2, 'Two')",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	type song struct {
+		ID    int64
+		Title string
+	}
+	queries := func(phase string) {
+		t.Helper()
+		if songs, err := db.Table("songs").Where("id", ">", 0).OrderBy("id").Get[song](ctx); err != nil || len(songs) != 2 || songs[1].Title != "Two" {
+			t.Fatalf("%s Get = (%+v, %v), want One and Two", phase, songs, err)
+		}
+		if songs, err := conn.Select[song](ctx, "select * from songs where id > ? order by id", 1); err != nil || len(songs) != 1 {
+			t.Fatalf("%s Select = (%+v, %v), want Two", phase, songs, err)
+		}
+		if _, err := conn.Exec(ctx, "update songs set title = title where id = ? returning *", 1); err != nil {
+			t.Fatalf("%s Exec returning * = %v", phase, err)
+		}
+	}
+	queries("before")
+	if _, err := conn.Exec(ctx, "alter table songs add column genre varchar(255) null"); err != nil {
+		t.Fatal(err)
+	}
+	queries("after")
+}
+
 func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -1242,6 +1409,25 @@ func TestSQLiteResolvesRelativePathsAgainstTheBasePath(t *testing.T) {
 	if _, err := os.Stat(dir + "/database.sqlite"); err != nil {
 		t.Errorf("the database isn't in the base path: %v", err)
 	}
+}
+
+func TestSQLiteInMemoryDatabaseOutlivesMaxLifetime(t *testing.T) {
+	// The bubble's fake clock steps past MaxLifetime without waiting.
+	synctest.Test(t, func(t *testing.T) {
+		conn, err := db.Open(db.Config{URL: "sqlite::memory:", IdleTimeout: time.Minute, MaxLifetime: time.Minute}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		if _, err := conn.Exec(t.Context(), "create table notes (body text)"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Minute)
+		if _, err := conn.Exec(t.Context(), "insert into notes (body) values ('kept')"); err != nil {
+			t.Errorf("the database didn't outlive MaxLifetime: %v", err)
+		}
+	})
 }
 
 func TestTimesInAnyLocationRoundTrip(t *testing.T) {
@@ -1952,8 +2138,6 @@ func TestWorkThatWouldWaitForItselfInATransactionFails(t *testing.T) {
 	})
 }
 
-// TestQueryContextReadsNullColumns reads a NULL column through
-// database/sql's QueryContext, outside a transaction and in one.
 func TestQueryContextReadsNullColumns(t *testing.T) {
 	read := func(ctx context.Context) ([]sql.NullString, error) {
 		rows, err := db.From(ctx).QueryContext(ctx, "select body from dbtest_posts order by id")
@@ -1991,9 +2175,6 @@ func TestQueryContextReadsNullColumns(t *testing.T) {
 	})
 }
 
-// TestPreparedStatementsInATransactionReachTheListener runs a statement that
-// PrepareContext prepared in a transaction, on a connection with a logger and
-// a listener, which see each of its queries and statements.
 func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
 	var mu sync.Mutex
 	var executed []db.ExecutedQuery
@@ -2059,8 +2240,6 @@ func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
 	}
 }
 
-// TestCanceledQueryContextReportsTheCancellation cancels a query's context
-// while its rows are being read, which ends them with the cancellation.
 func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
 	var mu sync.Mutex
 	var executed []string
@@ -2102,8 +2281,6 @@ func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
 	}
 }
 
-// TestQueryContextReportsAFailedResultSet runs two MySQL statements whose
-// second fails, so moving to its result set reports the failure.
 func TestQueryContextReportsAFailedResultSet(t *testing.T) {
 	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
 	if mysqlURL == "" {
@@ -2132,10 +2309,6 @@ func TestQueryContextReportsAFailedResultSet(t *testing.T) {
 	}
 }
 
-// TestPreparedStatementsReachTheListener runs statements that PrepareContext
-// prepared outside a transaction, as sqlc's prepared queries do, on a
-// connection with a logger and a listener, which see each query and
-// statement that succeeds, and none that fails or is canceled.
 func TestPreparedStatementsReachTheListener(t *testing.T) {
 	for _, u := range databaseURLs(t) {
 		t.Run(u.name, func(t *testing.T) {

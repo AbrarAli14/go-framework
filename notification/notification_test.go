@@ -250,17 +250,22 @@ func TestAQueuedMessageForAChannelThatIsGoneFails(t *testing.T) {
 	}
 }
 
-func TestSendAllAndQueueAllAcceptValueSlices(t *testing.T) {
+func TestSendAllSendsToEachElementOfAValueSlice(t *testing.T) {
 	var out outbox
-	notifier := out.notifier(t)
 	users := []user{
 		{name: "Taylor", email: "taylor@laravel.com"},
 		{name: "Abigail", email: "abigail@laravel.com"},
 	}
-	if err := notifier.SendAll(t.Context(), invoicePaid{id: 42}, users); err != nil {
-		t.Fatalf("SendAll returned %v", err)
+
+	if err := out.notifier(t).SendAll(t.Context(), invoicePaid{id: 42}, users); err != nil {
+		t.Fatal(err)
 	}
-	if len(out.delivered) != 2 {
-		t.Fatalf("sent %d emails, want 2", len(out.delivered))
+
+	want := []delivered{
+		{"mail", "taylor@laravel.com", "Invoice #42 is paid"},
+		{"mail", "abigail@laravel.com", "Invoice #42 is paid"},
+	}
+	if diff := cmp.Diff(want, out.delivered, cmp.AllowUnexported(delivered{})); diff != "" {
+		t.Errorf("delivered (-want +got):\n%s", diff)
 	}
 }

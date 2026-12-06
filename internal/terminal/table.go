@@ -191,10 +191,9 @@ func wrapRow(row []string, widths []int) [][]string {
 	return lines
 }
 
-// wrap returns text's lines, each broken between words to fit width, as
-// Laravel for Rust's tables break them. A word longer than width fills what
-// the line has left, if more than two columns, and goes on in the next
-// lines. Painted text keeps its lines.
+// wrap returns text's lines, each broken between words to fit width. A word
+// longer than width fills what the line has left, if more than two columns,
+// and goes on in the next lines. Painted text keeps its lines.
 func wrap(text string, width int) []string {
 	if text != StripEscapes(text) || width <= 0 {
 		return strings.Split(text, "\n")

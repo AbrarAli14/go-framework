@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -408,6 +409,31 @@ func TestAQueuedActionKeepsItsResponseURLEncryptedAndAWorkerRunsIt(t *testing.T)
 	api.AssertSent(func(req *httpclienttest.Request) bool {
 		return req.Data()["text"] == "Invoice #42 refunded by <@U777>"
 	})
+}
+
+func TestAQueuedActionStopsRetryingOnceSlackRefusesTheReplyForGood(t *testing.T) {
+	for _, c := range []struct {
+		status    int
+		retryable bool
+	}{
+		{http.StatusNotFound, false},
+		{http.StatusServiceUnavailable, true},
+	} {
+		client := interactive(t)
+		httpclienttest.New(client).Respond("hooks.slack.com/actions/*", httpclienttest.Status(c.status))
+		jobs := queuetest.New(client)
+		button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}
+		client.Do(signed(clicked(button, map[string]any{"value": `{"invoice":42}`}), 0, secret)).AssertOK()
+
+		attempt := queuetest.Attempt(t, client.Context(), jobs.Pushed[any]()[0].Job).AssertFailed()
+
+		if attempt.Retryable != c.retryable {
+			t.Errorf("HTTP %d: the attempt is Retryable %v, want %v", c.status, attempt.Retryable, c.retryable)
+		}
+		if _, ok := errors.AsType[*slack.RejectedError](attempt.Err); !ok {
+			t.Errorf("HTTP %d: the attempt ended with %v, want a *slack.RejectedError", c.status, attempt.Err)
+		}
+	}
 }
 
 func TestAQueuedActionRunsWithItsOwnJobOptions(t *testing.T) {

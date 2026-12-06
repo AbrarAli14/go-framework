@@ -99,8 +99,11 @@ var (
 	// Base64 requires strict, padded standard Base64 text without line breaks.
 	Base64 = Check{name: "base64", passes: func(f validation.Field) bool {
 		text, ok := stringValue(f.Value)
+		if !ok || strings.ContainsAny(text, "\r\n") {
+			return false
+		}
 		_, err := base64.StdEncoding.Strict().DecodeString(text)
-		return ok && err == nil && !strings.ContainsAny(text, "\r\n")
+		return err == nil
 	}}
 )
 

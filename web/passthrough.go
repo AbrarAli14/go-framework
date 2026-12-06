@@ -7,6 +7,19 @@ import (
 	"strings"
 )
 
+var strippedProxyHeaders = [...]string{
+	"Connection",
+	"Proxy-Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Te",
+	"Trailer",
+	"Transfer-Encoding",
+	"Upgrade",
+	"Set-Cookie",
+}
+
 // Proxy streams an upstream [*http.Response] directly to the client with its
 // status code, headers, and body:
 //
@@ -39,7 +52,7 @@ func Proxy(res *http.Response) *Response {
 			out.Header.Del(strings.TrimSpace(name))
 		}
 	}
-	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade", "Set-Cookie"} {
+	for _, name := range strippedProxyHeaders {
 		out.Header.Del(name)
 	}
 

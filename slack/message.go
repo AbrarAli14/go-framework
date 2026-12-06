@@ -55,7 +55,6 @@ type Message struct {
 	HideMediaPreviews bool
 }
 
-// wireMessage is a message in Slack's JSON.
 type wireMessage struct {
 	Channel         string           `json:"channel,omitzero"`
 	ResponseType    string           `json:"response_type,omitzero"`

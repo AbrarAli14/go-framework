@@ -267,7 +267,7 @@ type sqliteTimeScanner struct {
 
 func (s *sqliteTimeScanner) Scan(src any) error {
 	if src == nil {
-		return fmt.Errorf("db: the column is NULL, which a time.Time can't hold: declare the field as a *time.Time")
+		return errors.New("db: the column is NULL, which a time.Time can't hold: declare the field as a *time.Time")
 	}
 	t, err := decodeSQLiteTime(src)
 	if err != nil {

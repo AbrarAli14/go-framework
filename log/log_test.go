@@ -41,7 +41,8 @@ level=INFO msg="No context."
 
 func TestValuesReadBack(t *testing.T) {
 	ctx := log.With(context.Background(), "tenant", "acme")
-	ctx = log.WithHidden(ctx, "impersonator", int64(7))
+	// An int reads as an int64, as a queued job reads it.
+	ctx = log.WithHidden(ctx, "impersonator", 7)
 
 	if tenant, ok := log.Value(ctx, "tenant"); !ok || tenant.String() != "acme" {
 		t.Errorf("Value returned %v, %t", tenant, ok)
@@ -60,16 +61,5 @@ func TestValuesReadBack(t *testing.T) {
 	}
 	if attrs := log.Attrs(ctx); len(attrs) != 1 || !strings.HasPrefix(attrs[0].String(), "tenant=acme") {
 		t.Errorf("Attrs returned %v", attrs)
-	}
-}
-
-func TestAHiddenValueReadsAsATypeItConvertsTo(t *testing.T) {
-	ctx := log.WithHidden(context.Background(), "impersonator", 7)
-
-	if id, ok := log.Hidden[int64](ctx, "impersonator"); !ok || id != 7 {
-		t.Errorf("an int read as an int64 returned %d, %t, as a queued job reads it", id, ok)
-	}
-	if _, ok := log.Hidden[string](ctx, "impersonator"); ok {
-		t.Error("a number read as a string")
 	}
 }

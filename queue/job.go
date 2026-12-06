@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,12 +202,11 @@ type definition struct {
 	catch      callbackMethod // func(ctx[, *Batch], error) error
 	finally    callbackMethod // func(ctx[, *Batch]) error
 	middleware reflect.Value  // func() []Middleware
-	debounceID func(job any) string
 	// models are the job's fields tagged queue:"model", or nil.
 	models *jobModels
-	// failWhenMissingModels is a callback's FailWhenMissingModels option,
-	// which its JobOptions method gives. A job's options travel in its
-	// payload instead.
+	// failWhenMissingModels caches a callback type's FailWhenMissingModels
+	// option, since callbacks are decoded once with their models rather than
+	// reading JobOptions beforehand.
 	failWhenMissingModels bool
 }
 
@@ -232,9 +232,6 @@ func define(job any) (*definition, error) {
 	_, d.hasOptions = job.(interface{ JobOptions() Options })
 	options := optionsOf(job)
 	d.failWhenMissingModels = options.FailWhenMissingModels
-	if _, ok := job.(interface{ DebounceID() string }); ok {
-		d.debounceID = func(job any) string { return job.(interface{ DebounceID() string }).DebounceID() }
-	}
 
 	var errs []error
 	// method returns the method named name, which takes ctx and then the
@@ -247,11 +244,7 @@ func define(job any) (*definition, error) {
 		ft := m.Func.Type()
 		for i, params := range forms {
 			want := append([]reflect.Type{typ, contextType}, params...)
-			matches := ft.NumIn() == len(want) && ft.NumOut() == 1 && ft.Out(0) == errorType
-			for i := 0; matches && i < len(want); i++ {
-				matches = ft.In(i) == want[i]
-			}
-			if matches {
+			if slices.Equal(slices.Collect(ft.Ins()), want) && ft.NumOut() == 1 && ft.Out(0) == errorType {
 				return m.Func, i
 			}
 		}
@@ -281,11 +274,7 @@ func define(job any) (*definition, error) {
 	d.then = callback("Then")
 	d.catch = callback("Catch", errorType)
 	d.finally = callback("Finally")
-	elem := typ
-	if typ.Kind() == reflect.Pointer {
-		elem = typ.Elem()
-	}
-	models, err := modelsOf(elem)
+	models, err := modelsOf(deref(typ))
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -347,12 +336,18 @@ func paramList(params []reflect.Type) string {
 	return list
 }
 
+func deref(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return t.Elem()
+	}
+
+	return t
+}
+
 // defaultName is the job's type with its package path, such as
 // app/jobs.ProcessPodcast.
 func defaultName(typ reflect.Type) string {
-	if typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
+	typ = deref(typ)
 	if typ.PkgPath() == "" {
 		return typ.String()
 	}
@@ -379,10 +374,7 @@ func (d *definition) marshal(job any) ([]byte, error) {
 // points to, from its stored data. A job with model fields returns the
 // stored value that holds their keys too, and its model fields are empty.
 func (d *definition) read(data []byte) (job, stored reflect.Value, err error) {
-	elem := d.typ
-	if d.typ.Kind() == reflect.Pointer {
-		elem = d.typ.Elem()
-	}
+	elem := deref(d.typ)
 	if d.models != nil {
 		job, stored, err = d.models.read(data, elem)
 	} else {
@@ -442,3 +434,17 @@ func (e *UndecodableError) Error() string {
 
 // Unwrap returns the underlying decoding error.
 func (e *UndecodableError) Unwrap() error { return e.Err }
+
+// UnknownJobError reports that a queued job's registered name does not match
+// any type listed in laravel.Options.Jobs, such as after a job type was
+// renamed. Because retrying cannot resolve an unknown type, the worker fails
+// the job permanently.
+type UnknownJobError struct {
+	// Job is the unregistered job name read from the payload.
+	Job string
+}
+
+// Error returns a message naming the unknown job and how to register it.
+func (e *UnknownJobError) Error() string {
+	return "queue: no job type is named " + e.Job + ": list it in laravel.Options.Jobs, or give the renamed type a JobName method that returns its old name"
+}

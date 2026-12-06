@@ -52,6 +52,76 @@ func NewFailoverStore(stores ...Store) *FailoverStore {
 	return f
 }
 
+// Get reads key from the first healthy store.
+func (f *FailoverStore) Get(ctx context.Context, key string) ([]byte, error) {
+	return f.attempt(ctx, func(s Store) ([]byte, error) { return s.Get(ctx, key) })
+}
+
+// Put writes value under key for ttl in the first healthy store.
+func (f *FailoverStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	return f.run(ctx, func(s Store) error { return s.Put(ctx, key, value, ttl) })
+}
+
+// CompareAndSwap runs [Store.CompareAndSwap] on the first healthy store.
+func (f *FailoverStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+	return f.attempt(ctx, func(s Store) (bool, error) { return s.CompareAndSwap(ctx, key, old, value, ttl) })
+}
+
+// Increment runs [Store.Increment] on the first healthy store.
+func (f *FailoverStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
+	type result struct {
+		total int64
+		found bool
+	}
+	r, err := f.attempt(ctx, func(s Store) (result, error) {
+		total, found, err := s.Increment(ctx, key, by)
+		return result{total, found}, err
+	})
+
+	return r.total, r.found, err
+}
+
+// Forget removes key from the first healthy store.
+func (f *FailoverStore) Forget(ctx context.Context, key string) error {
+	return f.run(ctx, func(s Store) error { return s.Forget(ctx, key) })
+}
+
+// Flush clears all cached values from the first healthy store.
+func (f *FailoverStore) Flush(ctx context.Context) error {
+	return f.run(ctx, func(s Store) error { return s.Flush(ctx) })
+}
+
+// AcquireLock acquires the named lock on the primary (first) store without
+// failing over.
+func (f *FailoverStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	return f.members[0].store.AcquireLock(ctx, name, owner, ttl)
+}
+
+// ReleaseLock releases the named lock on the primary (first) store without
+// failing over.
+func (f *FailoverStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	return f.members[0].store.ReleaseLock(ctx, name, owner)
+}
+
+// LockOwner returns the lock owner from the primary (first) store without
+// failing over.
+func (f *FailoverStore) LockOwner(ctx context.Context, name string) (string, error) {
+	return f.members[0].store.LockOwner(ctx, name)
+}
+
+// Prune runs [PruningStore.Prune] on every member store that implements
+// [PruningStore], returning any errors joined together.
+func (f *FailoverStore) Prune(ctx context.Context) error {
+	var errs []error
+	for _, member := range f.members {
+		if pruning, ok := member.store.(PruningStore); ok {
+			errs = append(errs, pruning.Prune(ctx))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
 // attempt runs op on each store in turn until one answers. An error that
 // says nothing about the store, such as a canceled context or a value that
 // isn't an integer, is returned at once.
@@ -79,6 +149,13 @@ func (f *FailoverStore) attempt[T any](ctx context.Context, op func(Store) (T, e
 
 	var zero T
 	return zero, errors.Join(errs...)
+}
+
+// run is attempt for an operation that returns only an error.
+func (f *FailoverStore) run(ctx context.Context, op func(Store) error) error {
+	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, op(s) })
+
+	return err
 }
 
 // skip reports whether the store failed less than the cooldown ago. Once
@@ -117,80 +194,4 @@ func (m *failoverMember) recovered() {
 	defer m.mu.Unlock()
 
 	m.retryAt = time.Time{}
-}
-
-// Get reads key from the first healthy store.
-func (f *FailoverStore) Get(ctx context.Context, key string) ([]byte, error) {
-	return f.attempt(ctx, func(s Store) ([]byte, error) { return s.Get(ctx, key) })
-}
-
-// Put writes value under key for ttl in the first healthy store.
-func (f *FailoverStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Put(ctx, key, value, ttl) })
-
-	return err
-}
-
-// CompareAndSwap runs [Store.CompareAndSwap] on the first healthy store.
-func (f *FailoverStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
-	return f.attempt(ctx, func(s Store) (bool, error) { return s.CompareAndSwap(ctx, key, old, value, ttl) })
-}
-
-// Increment runs [Store.Increment] on the first healthy store.
-func (f *FailoverStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
-	type result struct {
-		total int64
-		found bool
-	}
-	r, err := f.attempt(ctx, func(s Store) (result, error) {
-		total, found, err := s.Increment(ctx, key, by)
-		return result{total, found}, err
-	})
-
-	return r.total, r.found, err
-}
-
-// Forget removes key from the first healthy store.
-func (f *FailoverStore) Forget(ctx context.Context, key string) error {
-	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Forget(ctx, key) })
-
-	return err
-}
-
-// Flush clears all cached values from the first healthy store.
-func (f *FailoverStore) Flush(ctx context.Context) error {
-	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Flush(ctx) })
-
-	return err
-}
-
-// AcquireLock acquires the named lock on the primary (first) store without
-// failing over.
-func (f *FailoverStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
-	return f.members[0].store.AcquireLock(ctx, name, owner, ttl)
-}
-
-// ReleaseLock releases the named lock on the primary (first) store without
-// failing over.
-func (f *FailoverStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
-	return f.members[0].store.ReleaseLock(ctx, name, owner)
-}
-
-// LockOwner returns the lock owner from the primary (first) store without
-// failing over.
-func (f *FailoverStore) LockOwner(ctx context.Context, name string) (string, error) {
-	return f.members[0].store.LockOwner(ctx, name)
-}
-
-// Prune runs [PruningStore.Prune] on every member store that implements
-// [PruningStore], returning any errors joined together.
-func (f *FailoverStore) Prune(ctx context.Context) error {
-	var errs []error
-	for _, member := range f.members {
-		if pruning, ok := member.store.(PruningStore); ok {
-			errs = append(errs, pruning.Prune(ctx))
-		}
-	}
-
-	return errors.Join(errs...)
 }

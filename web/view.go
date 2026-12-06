@@ -40,6 +40,7 @@ func View(name string, data any) *Response {
 	res := HTML("")
 	view := &renderedView{name: name, data: data}
 	res.view = view
+
 	return res.Then(func(r *Request, res *Response) error {
 		view.ctx, view.views = r.viewContext(), r.state.kernel.views()
 		if invalid := view.errors; invalid != nil {
@@ -118,14 +119,12 @@ func (res *Response) WithErrors(invalid *InputError) *Response {
 		return res
 	}
 	if res.view != nil {
-		if res.view.errors == nil {
+		// Errors for another bag replace the ones attached so far.
+		attached := res.view.errors
+		if attached == nil || invalid.Bag != "" && attached.Bag != "" && attached.Bag != invalid.Bag {
 			res.view.errors = &InputError{Bag: invalid.Bag}
 		} else if invalid.Bag != "" {
-			if res.view.errors.Bag != "" && res.view.errors.Bag != invalid.Bag {
-				res.view.errors = &InputError{Bag: invalid.Bag}
-			} else {
-				res.view.errors.Bag = invalid.Bag
-			}
+			attached.Bag = invalid.Bag
 		}
 		mergeValidationErrors(&res.view.errors.Fields, invalid.Fields)
 		return res

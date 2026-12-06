@@ -16,7 +16,6 @@ func (n *app) newMailChannel() Channel {
 	})
 }
 
-// render builds the notifiable's email, addressed to it.
 func (n *app) render(ctx context.Context, mailable mail.Mailable, to mail.Address) (*mail.Email, error) {
 	if n.mailer == nil {
 		panic("notification: the notifier has no mailer: set Options.Mailer")

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -48,7 +49,7 @@ func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID)
 	if a != nil {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		out.Chained = q.linkValues(append(append([]link(nil), a.prepended...), a.appended...))
+		out.Chained = q.linkValues(slices.Concat(a.prepended, a.appended))
 		out.AddedToBatch = q.linkValues(a.added)
 		out.CancelledBatch = a.cancel
 	}

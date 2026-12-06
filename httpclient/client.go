@@ -83,6 +83,7 @@ type Client struct {
 	retry            retry
 	retryWhen        func(err error, attempt int) bool
 	ensureSuccessful bool
+	redactURL        bool
 
 	// err is the first invalid option, which every request fails with.
 	err error
@@ -439,6 +440,15 @@ func (c *Client) RetryWhen(retry func(err error, attempt int) bool) *Client {
 // whenever the response status code is outside the 2xx range.
 func (c *Client) EnsureSuccessful() *Client {
 	return c.with(func(c *Client) { c.ensureSuccessful = true })
+}
+
+// RedactURL returns a [Client] that omits each request URL's path, query
+// string, and fragment from traces, debug logs, and error messages, keeping
+// only its scheme and host (such as "https://hooks.slack.com"). Use RedactURL
+// for URLs whose path carries a secret, such as Slack or Discord incoming
+// webhooks.
+func (c *Client) RedactURL() *Client {
+	return c.with(func(c *Client) { c.redactURL = true })
 }
 
 // BeforeSending returns a [Client] that invokes hook on each attempt's

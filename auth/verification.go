@@ -15,7 +15,6 @@ import (
 	"go.laravel.com/web"
 )
 
-// verificationLifetime is how long an email verification link works.
 const verificationLifetime = time.Hour
 
 // ErrInvalidVerificationLink is the HTTP 403 error returned by [VerifyEmail]
@@ -141,8 +140,6 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	return fresh, nil
 }
 
-// checkVerificationLink returns an error unless r is a signed link that
-// hasn't expired, for the user's ID and current email address.
 func checkVerificationLink(r *web.Request, f fields) error {
 	switch err := urls.Verify(r, r.URL); {
 	case errors.Is(err, urls.ErrExpired):

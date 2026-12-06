@@ -174,7 +174,7 @@ func TestForGivesEachModelAParent(t *testing.T) {
 		}
 
 		// A model that exists creates no user, and a state that sets the
-		// foreign key skips the For...
+		// foreign key skips the For.
 		owner := *created[0].User
 		mine, err := posts.For("user", &owner).CreateMany(ctx, 2)
 		if err != nil || mine[1].UserID != owner.ID || mine[1].User.Name != owner.Name {
@@ -213,7 +213,7 @@ func TestHasCreatesNestedChildren(t *testing.T) {
 			}
 		}
 		// The posts' For skips its user, and the comments' For skips its
-		// post, since Has sets those keys, but each comment gets an author...
+		// post, since Has sets those keys, but each comment gets an author.
 		if got := []int{count(t, conn, "factorytest_users"), count(t, conn, "factorytest_posts"), count(t, conn, "factorytest_comments")}; got[0] != 2+12 || got[1] != 4 || got[2] != 12 {
 			t.Errorf("there are %v users, posts, and comments, want [14 4 12]", got)
 		}
@@ -276,7 +276,7 @@ func TestRecycleReachesTheParentsOfParents(t *testing.T) {
 			}
 		}
 
-		// Recycle takes a slice, and picks a model of the parent's type...
+		// Recycle takes a slice, and picks a model of the parent's type.
 		more, err := users.CreateMany(ctx, 2)
 		if err != nil {
 			t.Fatal(err)
@@ -413,62 +413,48 @@ type hasOneUser struct {
 func (hasOneUser) TableName() string { return "factorytest_has_one_users" }
 
 func TestHasOneAndAttachModels(t *testing.T) {
-	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	ctx := conn.Context(t.Context())
+	each(t, func(t *testing.T, conn *db.DB, fake *factory.Faker) {
+		ctx := factory.WithFaker(conn.Context(t.Context()), fake)
+		schema := conn.Schema()
+		for _, table := range []string{"factorytest_profiles", "factorytest_has_one_users"} {
+			if err := schema.DropIfExists(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for table, define := range map[string]func(*db.Blueprint){
+			"factorytest_has_one_users": func(table *db.Blueprint) { table.ID(); table.String("name") },
+			"factorytest_profiles":      func(table *db.Blueprint) { table.ID(); table.ForeignID("user_id"); table.String("bio") },
+		} {
+			if err := schema.Create(ctx, table, define); err != nil {
+				t.Fatal(err)
+			}
+		}
 
-	for _, stmt := range []string{
-		`create table factorytest_has_one_users (id integer primary key autoincrement, name text not null)`,
-		`create table factorytest_profiles (id integer primary key autoincrement, user_id integer not null, bio text not null)`,
-		`create table factorytest_users (id integer primary key autoincrement, name text not null, email text not null, created_at text, updated_at text)`,
-		`create table factorytest_posts (id integer primary key autoincrement, user_id integer not null, title text not null, created_at text, updated_at text)`,
-		`create table factorytest_tags (id integer primary key autoincrement, name text not null)`,
-		`create table factorytest_post_tag (post_id integer not null, tag_id integer not null)`,
-	} {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		profileFactory := factory.New(func(f *factory.Faker) hasOneProfile {
+			return hasOneProfile{Bio: "Laravel dev"}
+		})
+		userFactory := factory.New(func(f *factory.Faker) hasOneUser {
+			return hasOneUser{Name: "Taylor"}
+		})
+
+		user, err := userFactory.HasOne("profile", profileFactory).Create(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
+		if user.Profile == nil || user.Profile.Bio != "Laravel dev" || user.Profile.UserID != user.ID {
+			t.Fatalf("HasOne did not create and load profile: %+v", user.Profile)
+		}
 
-	profileFactory := factory.New(func(f *factory.Faker) hasOneProfile {
-		return hasOneProfile{Bio: "Laravel dev"}
+		createdTags, err := tags.CreateMany(ctx, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		post, err := posts.Attach("tags", createdTags...).Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(post.Tags) != 2 {
+			t.Fatalf("Attach(tags...) attached %d tags, want 2", len(post.Tags))
+		}
 	})
-	userFactory := factory.New(func(f *factory.Faker) hasOneUser {
-		return hasOneUser{Name: "Taylor"}
-	})
-
-	user, err := userFactory.HasOne("profile", profileFactory).Create(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if user.Profile == nil || user.Profile.Bio != "Laravel dev" || user.Profile.UserID != user.ID {
-		t.Fatalf("HasOne did not create and load profile: %+v", user.Profile)
-	}
-
-	tagFactory := factory.New(func(f *factory.Faker) Tag { return Tag{Name: f.Word()} })
-	tags, err := tagFactory.CreateMany(ctx, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	authorFactory := factory.New(func(f *factory.Faker) User {
-		return User{Name: f.Name(), Email: f.Unique().Email()}
-	})
-	postFactory := factory.New(func(f *factory.Faker) Post {
-		return Post{Title: f.Sentence()}
-	}).For("user", authorFactory)
-
-	post, err := postFactory.Attach("tags", tags...).Create(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(post.Tags) != 2 {
-		t.Fatalf("Attach(tags...) attached %d tags, want 2", len(post.Tags))
-	}
-	if err := model.Load(ctx, &post, "tags"); err != nil || len(post.Tags) != 2 {
-		t.Fatalf("reloaded tags = %d (%v), want 2", len(post.Tags), err)
-	}
 }

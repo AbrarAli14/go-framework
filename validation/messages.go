@@ -7,16 +7,6 @@ import (
 	"strings"
 )
 
-func (f Field) positionValues() (indexVal, posVal string, ok bool) {
-	for _, star := range f.stars {
-		if index, err := strconv.Atoi(star); err == nil {
-			return star, strconv.Itoa(index + 1), true
-		}
-	}
-
-	return "", "", false
-}
-
 func (r *run) message(field Field, failure *Failure) string {
 	text := cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
 	if strings.IndexByte(text, ':') < 0 {
@@ -27,10 +17,6 @@ func (r *run) message(field Field, failure *Failure) string {
 	indexVal, posVal, hasPos := field.positionValues()
 
 	return replaceMessage(text, label, true, indexVal, posVal, hasPos, failure.Replace)
-}
-
-func replacePositions(text, indexVal, posVal string) string {
-	return replaceMessage(text, "", false, indexVal, posVal, true, nil)
 }
 
 // replaceMessage fills in each :name placeholder in text with the matching
@@ -100,6 +86,16 @@ func replaceMessage(text, label string, hasLabel bool, indexVal, posVal string, 
 	return b.String()
 }
 
+func (f Field) positionValues() (indexVal, posVal string, ok bool) {
+	for _, star := range f.stars {
+		if index, err := strconv.Atoi(star); err == nil {
+			return star, strconv.Itoa(index + 1), true
+		}
+	}
+
+	return "", "", false
+}
+
 func defaultMessage(rule string, kind Kind) string {
 	if text, ok := messages[rule+"."+kind.messageKey()]; ok {
 		return text
@@ -122,23 +118,46 @@ func upperFirst(text string) string {
 }
 
 func (r *run) labelOf(path string, segments []string) string {
-	for _, entry := range r.labels {
-		if matchesScopedPattern(entry.base, entry.pattern, segments) {
-			return entry.text
-		}
+	if text, ok := scopedTextAt(r.labels, segments); ok {
+		return text
 	}
 
 	return defaultLabel(path, segments)
 }
 
-func (r *run) invalidMessage(segments []string) (string, bool) {
-	for _, entry := range r.invalidMsgs {
+func scopedTextAt(entries []scopedText, segments []string) (string, bool) {
+	for _, entry := range entries {
 		if matchesScopedPattern(entry.base, entry.pattern, segments) {
 			return entry.text, true
 		}
 	}
 
 	return "", false
+}
+
+// matchesScopedPattern reports whether concrete path segments match a rule's
+// concrete base followed by its dot-separated pattern (where "*" matches any
+// single segment).
+func matchesScopedPattern(base []string, pattern string, segments []string) bool {
+	var patSegs []string
+	if pattern != "" {
+		patSegs = strings.Split(pattern, ".")
+	}
+	if len(base)+len(patSegs) != len(segments) {
+		return false
+	}
+	for i, b := range base {
+		if b != segments[i] {
+			return false
+		}
+	}
+	for i, p := range patSegs {
+		if p != "*" && p != segments[len(base)+i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 // defaultLabel returns the field's path in lowercase words, so last_name and

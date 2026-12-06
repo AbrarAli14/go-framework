@@ -48,7 +48,29 @@ func audit(ctx context.Context, what string) error {
 }
 
 func yesNo(b bool) string {
-	return map[bool]string{true: "yes", false: "no"}[b]
+	if b {
+		return "yes"
+	}
+
+	return "no"
+}
+
+func setupTxTables(t *testing.T, ctx context.Context, conn *db.DB) {
+	t.Helper()
+	for _, table := range []struct{ name, column string }{
+		{"apptest_tx_orders", "name"},
+		{"apptest_tx_audits", "note"},
+	} {
+		if err := conn.Schema().DropIfExists(ctx, table.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, table.name, func(bp *db.Blueprint) {
+			bp.ID()
+			bp.String(table.column)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // placeOrder is a helper of the application's own, which knows nothing of
@@ -61,21 +83,7 @@ func placeOrder(ctx context.Context, name string) error {
 
 func TestWorkInATransactionJoinsItUnlessItOutlivesIt(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		ctx := conn.Context(t.Context())
-		for _, statement := range []string{"drop table if exists apptest_tx_orders", "drop table if exists apptest_tx_audits"} {
-			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, table := range []string{"apptest_tx_orders", "apptest_tx_audits"} {
-			column := map[string]string{"apptest_tx_orders": "name", "apptest_tx_audits": "note"}[table]
-			if err := conn.Schema().Create(ctx, table, func(table *db.Blueprint) {
-				table.ID()
-				table.String(column)
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
+		setupTxTables(t, conn.Context(t.Context()), conn)
 
 		key := noteKey(t)
 		cfg.Queue.Default = "sync"
@@ -198,20 +206,7 @@ func (orderReceiptJob) Handle(ctx context.Context) error {
 
 func TestAJobWhoseWorkAfterTheCommitFailsSucceedsAndReportsIt(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		ctx := conn.Context(t.Context())
-		for _, statement := range []string{"drop table if exists apptest_tx_orders", "drop table if exists apptest_tx_audits"} {
-			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for table, column := range map[string]string{"apptest_tx_orders": "name", "apptest_tx_audits": "note"} {
-			if err := conn.Schema().Create(ctx, table, func(table *db.Blueprint) {
-				table.ID()
-				table.String(column)
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
+		setupTxTables(t, conn.Context(t.Context()), conn)
 		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: databaseDrivers, Jobs: []any{orderReceiptJob{}}})
 
 		// A failure would retry the job, and each retry would write the

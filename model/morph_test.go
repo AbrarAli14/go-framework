@@ -355,12 +355,14 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		if got := bodies(notOnIntro); !slices.Equal(got, []string{"Nice", "Orphan"}) {
 			t.Errorf("WhereDoesntHave of episodes titled Intro kept %v, want Nice and Orphan", got)
 		}
-		ordered := func(q *model.Builder[Episode]) *model.Builder[Episode] { return q.Distinct().OrderBy("title") }
-		if got := bodies(remarks.WhereHas("commentable", ordered)); !slices.Equal(got, []string{"First", "Second"}) {
-			t.Errorf("WhereHas of distinct episodes in order kept %v, want First and Second", got)
+		orderedDistinct := func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			return q.Where("title", "=", "Intro").Distinct().OrderBy("title")
 		}
-		if got := bodies(remarks.WhereDoesntHave("commentable", ordered)); !slices.Equal(got, []string{"Nice", "Orphan"}) {
-			t.Errorf("WhereDoesntHave of distinct episodes in order kept %v, want Nice and Orphan", got)
+		if got := bodies(remarks.WhereHas("commentable", orderedDistinct)); !slices.Equal(got, []string{"First", "Second"}) {
+			t.Errorf("WhereHas with OrderBy+Distinct kept %v, want First and Second", got)
+		}
+		if got := bodies(remarks.WhereDoesntHave("commentable", orderedDistinct)); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("WhereDoesntHave with OrderBy+Distinct kept %v, want Nice and Orphan", got)
 		}
 		niceOrOrphan := remarks.Where("body", "=", "Nice").OrDoesntHave("commentable")
 		if got := bodies(niceOrOrphan); !slices.Equal(got, []string{"Nice", "Orphan"}) {
@@ -369,18 +371,6 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		orphanOrHas := remarks.Where("body", "=", "Orphan").OrHas("commentable")
 		if got := bodies(orphanOrHas); !slices.Equal(got, []string{"First", "Nice", "Orphan", "Second"}) {
 			t.Errorf("OrHas kept %v, want First, Nice, Orphan, and Second", got)
-		}
-		orderedDistinctHas := remarks.WhereHas("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
-			return q.Where("title", "=", "Intro").Latest("id").Distinct()
-		})
-		if got := bodies(orderedDistinctHas); !slices.Equal(got, []string{"First", "Second"}) {
-			t.Errorf("WhereHas with OrderBy+Distinct kept %v, want First and Second", got)
-		}
-		orderedDistinctDoesntHave := remarks.WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
-			return q.Where("title", "=", "Intro").Latest("id").Distinct()
-		})
-		if got := bodies(orderedDistinctDoesntHave); !slices.Equal(got, []string{"Nice", "Orphan"}) {
-			t.Errorf("WhereDoesntHave with OrderBy+Distinct kept %v, want Nice and Orphan", got)
 		}
 
 		attached, err := model.Query[Cover]().Has("imageable").Pluck[string](ctx, "url")

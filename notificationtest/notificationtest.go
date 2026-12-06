@@ -218,7 +218,6 @@ func (f *Fake) AssertNothingSent() {
 	}
 }
 
-// fail fails the test, listing what the fake recorded.
 func (f *Fake) fail(format string, args ...any) {
 	f.t.Helper()
 

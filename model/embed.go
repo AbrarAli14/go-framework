@@ -44,7 +44,6 @@ func embedsOf(t reflect.Type) []embed {
 	return embeds
 }
 
-// embedded returns the embed whose column is column.
 func (s *schema) embedded(column string) (embed, bool) {
 	i := slices.IndexFunc(s.embeds, func(e embed) bool { return e.column == column })
 	if i < 0 {

@@ -16,10 +16,12 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/callsite"
+	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/validation"
+	"go.laravel.com/vite"
 )
 
 // ErrShutdown is the context cancellation cause used when the server's
@@ -85,7 +87,7 @@ func fail(err error) *Response {
 	res := newResponse("", nil)
 	res.Status, res.err = StatusOf(err), err
 	if isFault(err) {
-		// Skip runtime.Callers, fail, and the exported function...
+		// Skip runtime.Callers, fail, and the exported function.
 		var pc [1]uintptr
 		if runtime.Callers(3, pc[:]) > 0 {
 			res.caller = pc[0]
@@ -185,21 +187,25 @@ type InputError struct {
 // Error returns the first validation message followed by the count of
 // remaining errors, such as "The title field is required. (and 2 more errors)".
 func (e *InputError) Error() string {
-	var messages []string
+	var first string
+	total := 0
 	for _, field := range e.Fields {
-		messages = append(messages, field.Messages...)
+		if total == 0 && len(field.Messages) > 0 {
+			first = field.Messages[0]
+		}
+		total += len(field.Messages)
 	}
 
-	switch len(messages) {
+	switch total {
 	case 0:
 		return "The given data was invalid."
 	case 1:
-		return messages[0]
+		return first
 	case 2:
-		return messages[0] + " (and 1 more error)"
+		return first + " (and 1 more error)"
 	}
 
-	return fmt.Sprintf("%s (and %d more errors)", messages[0], len(messages)-1)
+	return fmt.Sprintf("%s (and %d more errors)", first, total-1)
 }
 
 // StatusCode returns [http.StatusUnprocessableEntity] (422).
@@ -237,7 +243,7 @@ func recovered(value any) error {
 		panic(value)
 	}
 
-	// Skip runtime.Callers and recovered...
+	// Skip runtime.Callers and recovered.
 	pcs := make([]uintptr, 64)
 	pcs = pcs[:runtime.Callers(2, pcs)]
 
@@ -357,7 +363,7 @@ func isFault(err error) bool {
 		return false
 	}
 
-	if withStatus, ok := errors.AsType[*Error](err); ok && withStatus.Err == nil {
+	if chosen, ok := errors.AsType[*Error](err); ok && chosen.Err == nil {
 		return false
 	}
 
@@ -405,7 +411,7 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		// its own declaration, which the panic's line replaces.
 		attrs = append(withoutLocation(attrs), "location", at)
 	}
-	attrs = append(attrs, "type", errorType(err))
+	attrs = append(attrs, "type", cloud.ErrorType(err))
 	if isPanic {
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
@@ -460,11 +466,11 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 		}
 	}
 
-	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	status := StatusOf(err)
+	if invalid, ok := errors.AsType[*InputError](err); ok && status == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
-	status := StatusOf(err)
 	message := PublicMessage(r, err)
 	var detail *errorDetail
 	if status >= 500 && k.config().App.Debug {
@@ -480,7 +486,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	default:
 		message = reason.Page(status, message)
 		if res = k.errorView(r, status, message); res == nil {
-			res = HTML(errorPage(status, message))
+			res = HTML(errorPage(status, message, vite.CSPNonce(r)))
 		}
 	}
 	res.Status = status
@@ -556,25 +562,12 @@ type errorDetail struct {
 }
 
 func detailOf(err error) *errorDetail {
-	detail := &errorDetail{kind: errorType(err)}
+	detail := &errorDetail{kind: cloud.ErrorType(err)}
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
 		detail.stack = string(panicked.Stack)
 	}
 
 	return detail
-}
-
-// errorType returns err's Go type, looking through context added with
-// fmt.Errorf, which leaves the error what it wraps.
-func errorType(err error) string {
-	for {
-		kind := fmt.Sprintf("%T", err)
-		cause := errors.Unwrap(err)
-		if kind != "*fmt.wrapError" || cause == nil {
-			return kind
-		}
-		err = cause
-	}
 }
 
 func errorJSON(err error, message string, detail *errorDetail) map[string]any {
@@ -594,15 +587,17 @@ func errorJSON(err error, message string, detail *errorDetail) map[string]any {
 	return body
 }
 
-var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Status}} {{.Reason}}</title><style>body{margin:0}{{.Style}}</style></head><body><div class="laravel-error"><div class="center"><strong>{{.Status}}</strong><span>{{.Message}}</span></div></div></body></html>`))
+var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Status}} {{.Reason}}</title><style{{with .Nonce}} nonce="{{.}}"{{end}}>body{margin:0}{{.Style}}</style></head><body><div class="laravel-error"><div class="center"><strong>{{.Status}}</strong><span>{{.Message}}</span></div></div></body></html>`))
 
-// errorPage returns the built-in page for status, which shows message.
-func errorPage(status int, message string) string {
+// errorPage returns the built-in page for status, which shows message. Its
+// inline style carries nonce, the request's Content Security Policy nonce, if
+// one is set.
+func errorPage(status int, message, nonce string) string {
 	page := struct {
-		Status          int
-		Reason, Message string
-		Style           template.CSS
-	}{status, reason.Phrase(status), message, template.CSS(errorStyle)}
+		Status                 int
+		Reason, Message, Nonce string
+		Style                  template.CSS
+	}{status, reason.Phrase(status), message, nonce, template.CSS(errorStyle)}
 
 	var html strings.Builder
 	errorTemplate.Execute(&html, page)

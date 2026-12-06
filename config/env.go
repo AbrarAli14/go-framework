@@ -278,10 +278,8 @@ func isBlank(value string) bool {
 // unquote removes the quotes that some tools, such as Docker's env files,
 // leave around a value.
 func unquote(value string) string {
-	for _, quote := range []string{`"`, `'`} {
-		if len(value) >= 2 && strings.HasPrefix(value, quote) && strings.HasSuffix(value, quote) {
-			return value[1 : len(value)-1]
-		}
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		return value[1 : len(value)-1]
 	}
 
 	return value

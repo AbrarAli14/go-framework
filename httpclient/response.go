@@ -20,6 +20,8 @@ type Response struct {
 	Body []byte
 	// URL is the final URL that answered the request after any redirects.
 	URL *url.URL
+
+	redactURL bool
 }
 
 // Successful reports whether the status code is in the 2xx range.
@@ -61,10 +63,14 @@ func (r *Response) Text() string {
 func (r *Response) JSON[T any]() (T, error) {
 	var value T
 	if err := json.Unmarshal(r.Body, &value); err != nil {
-		return value, &DecodeError{URL: redact(r.URL.String()), Status: r.Status, Type: reflect.TypeFor[T]().String(), Body: summarize(r.Body), Err: err}
+		return value, &DecodeError{URL: r.redactedURL(), Status: r.Status, Type: reflect.TypeFor[T]().String(), Body: summarize(r.Body), Err: err}
 	}
 
 	return value, nil
+}
+
+func (r *Response) redactedURL() string {
+	return formatURL(r.URL, r.redactURL)
 }
 
 // EnsureSuccessful returns a [*StatusError] wrapping r if the status code is
@@ -120,7 +126,7 @@ type StatusError struct {
 // Error formats the status failure with the redacted URL, status, and a body
 // preview.
 func (e *StatusError) Error() string {
-	message := fmt.Sprintf("httpclient: the request to %s returned %d %s", redact(e.Response.URL.String()), e.Response.Status, http.StatusText(e.Response.Status))
+	message := fmt.Sprintf("httpclient: the request to %s returned %d %s", e.Response.redactedURL(), e.Response.Status, http.StatusText(e.Response.Status))
 	if summary := summarize(e.Response.Body); summary != "" {
 		message += ": " + summary
 	}

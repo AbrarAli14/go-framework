@@ -106,7 +106,7 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 // can distinguish them from incoming columns. An empty set leaves conflicting
 // rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
-	set = resolveValues(set)
+	set, _ = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
 		sets = append(sets, upsertSet{column, set[column]})
@@ -229,8 +229,8 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 	}
 	rows = resolveRows(rows)
 	columns := make([]string, 0, len(rows[0]))
-	for k := range rows[0] {
-		columns = append(columns, k)
+	for column := range rows[0] {
+		columns = append(columns, column)
 	}
 	slices.Sort(columns)
 	if len(columns) == 0 {
@@ -242,11 +242,7 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 	sb.Grow(len(verb) + len(q.table) + len(columns)*16 + len(rows)*len(columns)*4 + 32)
 	sb.WriteString(verb)
 	sb.WriteByte(' ')
-	if d == MySQL || d == MariaDB {
-		d.writeQuoted(&sb, q.tableName())
-	} else {
-		d.writeQuoted(&sb, q.table)
-	}
+	d.writeQuoted(&sb, q.into(d))
 	sb.WriteString(" (")
 	for i, col := range columns {
 		if i > 0 {
@@ -286,12 +282,12 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 
 // into returns the table an insert writes to. MySQL and MariaDB refuse an
 // alias there, so they leave out the alias of a table such as "users as u".
-func (q *Query) into(conn *DB) string {
-	if conn.dialect == MySQL || conn.dialect == MariaDB {
-		return conn.quote(q.tableName())
+func (q *Query) into(d Dialect) string {
+	if d == MySQL || d == MariaDB {
+		return q.tableName()
 	}
 
-	return conn.quote(q.table)
+	return q.table
 }
 
 // InsertUsing inserts the rows selected by query into columns (in select order)
@@ -310,7 +306,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 		return 0, err
 	}
 
-	into := q.into(conn)
+	into := conn.quote(q.into(conn.dialect))
 	if len(columns) > 0 {
 		into += " (" + conn.quoteAll(columns) + ")"
 	}
@@ -328,7 +324,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 // query has joins, groups, orders, limits, or offsets.
 func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	if len(values) == 0 {
 		return 0, nil
 	}
@@ -543,7 +539,7 @@ func (q *Query) writable() error {
 // atomic deduplication is required.
 func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) error {
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	matching := q.grouped().On(conn.Writer())
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		matching = matching.Where(column, "=", attributes[column])
@@ -616,7 +612,7 @@ func (q *Query) UpdateReturning[T any](ctx context.Context, values Values) (T, e
 // [Query.UpdateReturning].
 func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values) error {
 	conn := q.conn(ctx)
-	values = resolveValues(values)
+	values, _ = resolveValues(values)
 	if len(values) == 0 {
 		return errors.New("db: UpdateReturning needs at least one column to update")
 	}
@@ -643,8 +639,9 @@ type optionalValue interface {
 }
 
 // resolveValues returns values with any optional values (such as
-// validation.Sometimes) unwrapped when present and omitted when absent.
-func resolveValues(values Values) Values {
+// validation.Sometimes) unwrapped when present and omitted when absent,
+// along with whether a new map was allocated.
+func resolveValues(values Values) (Values, bool) {
 	resolved, cloned := values, false
 	for column, value := range values {
 		opt, ok := value.(optionalValue)
@@ -665,14 +662,14 @@ func resolveValues(values Values) Values {
 		}
 	}
 
-	return resolved
+	return resolved, cloned
 }
 
 func resolveRows(rows []Values) []Values {
 	var resolved []Values
 	for i, row := range rows {
-		r := resolveValues(row)
-		if resolved == nil && reflect.ValueOf(r).Pointer() != reflect.ValueOf(row).Pointer() {
+		r, cloned := resolveValues(row)
+		if resolved == nil && cloned {
 			resolved = make([]Values, len(rows))
 			copy(resolved[:i], rows[:i])
 		}
@@ -768,5 +765,16 @@ var bytesType = reflect.TypeFor[[]byte]()
 
 // databaseName returns the dialect's database as people write it.
 func databaseName(d Dialect) string {
-	return map[Dialect]string{Postgres: "PostgreSQL", MySQL: "MySQL", MariaDB: "MariaDB", SQLite: "SQLite"}[d]
+	switch d {
+	case Postgres:
+		return "PostgreSQL"
+	case MySQL:
+		return "MySQL"
+	case MariaDB:
+		return "MariaDB"
+	case SQLite:
+		return "SQLite"
+	}
+
+	return ""
 }

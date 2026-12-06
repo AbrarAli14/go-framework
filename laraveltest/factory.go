@@ -124,7 +124,6 @@ func (c *Client) Faker() *factory.Faker {
 	return c.faker
 }
 
-// fakerFor returns a faker for app that draws from t's seeded faker.
 func fakerFor(t testing.TB, app *laravel.App) *factory.Faker {
 	name := fnv.New64a()
 	name.Write([]byte(t.Name()))

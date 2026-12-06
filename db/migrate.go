@@ -85,10 +85,11 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 
 // Fresh drops every table and view in the database using
 // [SchemaBuilder.DropAllTables], then runs every migration from scratch and
-// returns the number applied. On PostgreSQL, Fresh also drops the types
-// (enums included), domains, functions, procedures, and sequences that no
-// table owns in the schemas of the search path, so migrations and schema
-// dumps can create them again. It leaves extensions and their objects.
+// returns the number applied. On PostgreSQL, Fresh also drops materialized
+// views, foreign tables, types (enums included), domains, functions,
+// procedures, aggregates, and sequences that no table owns in the schemas of
+// the search path, so migrations and schema dumps can create them again. It
+// leaves extensions and their objects.
 func (m Migrator) Fresh(ctx context.Context) (int, error) {
 	return m.migrate(ctx, true)
 }
@@ -104,13 +105,12 @@ func (m Migrator) migrate(ctx context.Context, fresh bool) (int, error) {
 	defer unlock()
 
 	if fresh {
-		if err := m.DB.Schema().DropAllTables(ctx); err != nil {
-			return 0, err
-		}
 		if m.DB.dialect == Postgres {
-			if err := m.DB.Schema().dropPostgresObjects(ctx); err != nil {
+			if err := m.DB.Schema().dropPostgresAll(ctx); err != nil {
 				return 0, err
 			}
+		} else if err := m.DB.Schema().DropAllTables(ctx); err != nil {
+			return 0, err
 		}
 	}
 	if err := m.createTable(ctx); err != nil {

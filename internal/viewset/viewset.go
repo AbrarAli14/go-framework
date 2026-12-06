@@ -15,7 +15,6 @@
 package viewset
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -167,7 +166,6 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 	return t.ExecuteTemplate(w, name, data)
 }
 
-// funcs returns every function a view may call, bound to ctx.
 func (s *Set) funcs(ctx context.Context) template.FuncMap {
 	funcs := s.helpers(ctx)
 	if s.options.Funcs != nil {
@@ -177,7 +175,6 @@ func (s *Set) funcs(ctx context.Context) template.FuncMap {
 	return funcs
 }
 
-// helpers returns the framework's view functions, bound to ctx.
 func (s *Set) helpers(ctx context.Context) template.FuncMap {
 	funcs := template.FuncMap{}
 	if s.options.Helpers != nil {
@@ -269,7 +266,6 @@ func (f *file) ordered() []*parse.Tree {
 	return trees
 }
 
-// compile parses every view.
 func (s *Set) compile() *compiled {
 	sources, err := s.sources()
 	if err != nil {
@@ -337,7 +333,6 @@ func (s *Set) sources() (map[string]source, error) {
 	return sources, errors.Join(errs...)
 }
 
-// A source is one view's file.
 type source struct {
 	name, ext, path string
 	text            string
@@ -484,7 +479,6 @@ type clone struct {
 	scope *viewrequest.Scope
 }
 
-// view returns the HTML view named name, building its set the first time.
 func (c *compiled) view(name string) (*view, error) {
 	if v, ok := c.views.Load(name); ok {
 		return v.(*view), nil
@@ -506,7 +500,6 @@ func (c *compiled) view(name string) (*view, error) {
 	return v.(*view), nil
 }
 
-// clone returns an idle clone of v, making one when there's none.
 func (s *Set) clone(v *view) *clone {
 	if c, ok := v.pool.Get().(*clone); ok {
 		return c
@@ -517,7 +510,7 @@ func (s *Set) clone(v *view) *clone {
 	c := &clone{t: t, scope: &viewrequest.Scope{}}
 	funcs := s.helpers(c.scope)
 	funcs["render"] = func(name string, data any) (template.HTML, error) {
-		var html bytes.Buffer
+		var html strings.Builder
 		err := t.ExecuteTemplate(&html, name, data)
 
 		return template.HTML(html.String()), err
@@ -527,7 +520,6 @@ func (s *Set) clone(v *view) *clone {
 	return c
 }
 
-// missingView returns an error for a view that wasn't registered.
 func missingView(kind, name, ext string) error {
 	if namespace, _, ok := strings.Cut(name, "::"); ok {
 		return fmt.Errorf("view: there's no %sview named %s: check the views registered for the %s namespace", kind, name, namespace)

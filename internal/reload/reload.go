@@ -64,14 +64,10 @@ func Versions(ctx context.Context, base string) iter.Seq[string] {
 	}
 }
 
-// version returns the application's current version: the process, and the
-// last change to a view in resources/views under base.
 func version(base string) string {
 	return fmt.Sprintf("%s-%d", boot, viewsChanged(base).UnixNano())
 }
 
-// viewsChanged returns when a view under base's resources/views last
-// changed.
 func viewsChanged(base string) time.Time {
 	var latest time.Time
 	_ = filepath.WalkDir(filepath.Join(base, "resources", "views"), func(path string, entry fs.DirEntry, err error) error {

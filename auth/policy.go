@@ -72,7 +72,6 @@ func (d *Denial) StatusCode() int {
 	return d.Status
 }
 
-// unauthorized is the message of a denial without one of its own.
 const unauthorized = "This action is unauthorized."
 
 // Allow returns nil when allowed is true, or a 403 [*Denial] with the message
@@ -82,7 +81,7 @@ func Allow(allowed bool) error {
 		return nil
 	}
 
-	return &Denial{Status: http.StatusForbidden, Message: unauthorized}
+	return Deny(unauthorized)
 }
 
 // Deny returns a 403 [*Denial] with a custom message explaining why the action
@@ -147,8 +146,6 @@ func AuthorizeFor[U any, A ~func(ctx context.Context, user *U) error](ctx contex
 	return ability(ctx, user)
 }
 
-// allowed splits an ability's error into whether it allowed the action and
-// a failure.
 func allowed(err error) (bool, error) {
 	var denial *Denial
 	if errors.As(err, &denial) {

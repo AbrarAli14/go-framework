@@ -94,7 +94,6 @@ func (s *sessionMiddleware) capture(change func(m *laravel.Middleware, cfg *conf
 	}
 }
 
-// encrypted reports whether the session cookie is sent encrypted.
 func (s sessionMiddleware) encrypted(cfg *config.Config) bool {
 	return s.encryptCookies != nil && !slices.Contains(s.encryptCookies.Except, cfg.Session.Cookie)
 }

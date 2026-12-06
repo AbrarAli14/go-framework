@@ -72,16 +72,24 @@ func (c *creating) Sizes(ctx context.Context, name string) (queue.Sizes, error) 
 	return c.Driver.Sizes(ctx, name)
 }
 
-func TestTheDriverKeepsTheDriverContract(t *testing.T) {
+// emulator returns the settings of the SQS emulator in
+// LARAVEL_TEST_SQS_URL, and skips the test when it isn't set.
+func emulator(t *testing.T) config.SQS {
+	t.Helper()
 	endpoint := os.Getenv("LARAVEL_TEST_SQS_URL")
 	if endpoint == "" {
 		t.Skip("LARAVEL_TEST_SQS_URL isn't set")
 	}
-	d := sqsqueue.New(config.SQS{
+
+	return config.SQS{
 		Endpoint:    endpoint,
 		Prefix:      strings.TrimRight(endpoint, "/") + "/000000000000",
 		Credentials: config.AWSCredentials{AccessKeyID: "key", SecretAccessKey: "secret"},
-	}, sqsqueue.Options{})
+	}
+}
+
+func TestTheDriverKeepsTheDriverContract(t *testing.T) {
+	d := sqsqueue.New(emulator(t), sqsqueue.Options{})
 
 	// A standard queue keeps order only as best it can.
 	queuetest.TestDriver(t, &creating{Driver: d, t: t, created: map[string]bool{}}, queuetest.Unordered())
@@ -133,16 +141,8 @@ func (j failingJob) Failed(ctx context.Context, err error) error {
 // keeps its jobs on the emulator, in a queue of its own that exists.
 func emulatorConfig(t *testing.T, connection string) *config.Config {
 	t.Helper()
-	endpoint := os.Getenv("LARAVEL_TEST_SQS_URL")
-	if endpoint == "" {
-		t.Skip("LARAVEL_TEST_SQS_URL isn't set")
-	}
+	sqs := emulator(t)
 	cfg := laraveltest.Config()
-	sqs := config.SQS{
-		Endpoint:    endpoint,
-		Prefix:      strings.TrimRight(endpoint, "/") + "/000000000000",
-		Credentials: config.AWSCredentials{AccessKeyID: "key", SecretAccessKey: "secret"},
-	}
 	name := fmt.Sprintf("app-%d", time.Now().UnixNano())
 	if err := sqsqueue.New(sqs, sqsqueue.Options{}).CreateQueue(t.Context(), name); err != nil {
 		t.Fatal(err)

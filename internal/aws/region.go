@@ -22,12 +22,12 @@ import (
 // and us-east-1 when none of them has one. A client with an endpoint of its
 // own, such as Cloudflare R2, MinIO, or a local emulator, talks to a service
 // that isn't on AWS, so asking the metadata service could only stall its
-// first request on a host that drops metadata traffic. The function looks the region up
-// the first time it's called, so a client that sends nothing doesn't wait
-// for the metadata service. When the metadata service fails, such as with a
-// timeout, the function reports us-east-1 and asks again a minute later. A
-// host with no metadata service, which refuses the connection, isn't asked
-// again.
+// first request on a host that drops metadata traffic. The function looks
+// the region up the first time it's called, so a client that sends nothing
+// doesn't wait for the metadata service. When the metadata service fails,
+// such as with a timeout, the function reports us-east-1 and asks again a
+// minute later. A host with no metadata service, which refuses the
+// connection, isn't asked again.
 func Region(configured, endpoint string) func() string {
 	if configured != "" {
 		return func() string { return configured }

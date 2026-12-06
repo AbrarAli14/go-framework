@@ -259,7 +259,6 @@ func (a Attachment) bind(base string, disks func(name string) (fs.FS, error)) (A
 	return a, nil
 }
 
-// attachmentJSON is an attachment as JSON holds it.
 type attachmentJSON struct {
 	Data        []byte `json:"data,omitzero"`
 	File        string `json:"file,omitzero"`

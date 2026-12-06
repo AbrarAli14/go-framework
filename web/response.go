@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -51,11 +52,9 @@ type Response struct {
 }
 
 func newResponse(contentType string, body []byte) *Response {
-	var header http.Header
+	header := http.Header{}
 	if contentType != "" {
-		header = http.Header{"Content-Type": {contentType}}
-	} else {
-		header = http.Header{}
+		header["Content-Type"] = []string{contentType}
 	}
 
 	return &Response{Status: http.StatusOK, Header: header, Body: body}
@@ -163,7 +162,7 @@ func (r *Request) previousURL() string {
 func (res *Response) Then(finish func(r *Request, res *Response) error) *Response {
 	res.pending = append(res.pending, finish)
 	if res.origin[0] == 0 {
-		// Skip runtime.Callers and Then...
+		// Skip runtime.Callers and Then.
 		runtime.Callers(2, res.origin[:])
 	}
 
@@ -175,11 +174,7 @@ func (res *Response) Then(finish func(r *Request, res *Response) error) *Respons
 // [Responder] or [Errors.Render]. On an unrendered [Fail] response returned
 // directly by a handler in a unit test, Cause returns the underlying error.
 func (res *Response) Cause() error {
-	if res.cause != nil {
-		return res.cause
-	}
-
-	return res.err
+	return cmp.Or(res.cause, res.err)
 }
 
 // WithStatus sets the HTTP status code on res and returns res.
@@ -329,9 +324,7 @@ func (res *Response) finish(r *Request) error {
 // write sends the response to the client.
 func (res *Response) write(w http.ResponseWriter, r *Request) {
 	header := w.Header()
-	for key, values := range res.Header {
-		header[key] = values
-	}
+	maps.Copy(header, res.Header)
 	for _, cookie := range res.cookies {
 		http.SetCookie(w, r.finishCookie(cookie))
 	}
@@ -376,11 +369,7 @@ func File(path string) *Response {
 //
 //	r.OnFinish(func() { os.Remove(path) })
 func Download(path, name string) *Response {
-	if name == "" {
-		name = filepath.Base(path)
-	}
-
-	return fileResponse(path, "attachment", name)
+	return fileResponse(path, "attachment", cmp.Or(name, filepath.Base(path)))
 }
 
 func fileResponse(path, kind, name string) *Response {
@@ -467,10 +456,7 @@ func Attachment(name string, content io.Reader) *Response {
 // Streaming lifecycle and error handling match [Stream]. Content-Type is
 // inferred from name's extension unless set explicitly.
 func StreamDownload(name string, produce func(w io.Writer) error) *Response {
-	contentType := mime.TypeByExtension(filepath.Ext(name))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType := cmp.Or(mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")
 
 	return Stream(produce).
 		WithHeader("Content-Type", contentType).
@@ -492,8 +478,9 @@ func contentDisposition(kind, name string) string {
 		}
 	}
 
-	value := fmt.Sprintf(`%s; filename="%s"`, kind, fallback.String())
-	if fallback.String() == name {
+	ascii := fallback.String()
+	value := fmt.Sprintf(`%s; filename="%s"`, kind, ascii)
+	if ascii == name {
 		return value
 	}
 

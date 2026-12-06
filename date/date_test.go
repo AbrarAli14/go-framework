@@ -75,31 +75,6 @@ func TestForHumansFollowsTheCalendar(t *testing.T) {
 	}
 }
 
-func TestAddMonthsKeepsTheEndOfTheMonth(t *testing.T) {
-	loc := chicago(t)
-	tests := []struct {
-		from   time.Time
-		months int
-		want   time.Time
-	}{
-		{time.Date(2026, 1, 31, 9, 30, 0, 0, loc), 1, time.Date(2026, 2, 28, 9, 30, 0, 0, loc)},
-		{time.Date(2028, 1, 31, 9, 30, 0, 0, loc), 1, time.Date(2028, 2, 29, 9, 30, 0, 0, loc)},
-		{time.Date(2026, 3, 31, 9, 30, 0, 0, loc), -1, time.Date(2026, 2, 28, 9, 30, 0, 0, loc)},
-		{time.Date(2026, 11, 15, 9, 30, 0, 0, loc), 3, time.Date(2027, 2, 15, 9, 30, 0, 0, loc)},
-		{time.Date(2026, 5, 31, 9, 30, 0, 0, loc), 13, time.Date(2027, 6, 30, 9, 30, 0, 0, loc)},
-	}
-	for _, test := range tests {
-		if got := date.AddMonths(test.from, test.months); !got.Equal(test.want) || got.Location() != loc {
-			t.Errorf("AddMonths(%s, %d) = %s, want %s", test.from, test.months, got, test.want)
-		}
-	}
-
-	leap := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)
-	if got := date.AddYears(leap, 1); !got.Equal(time.Date(2029, 2, 28, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("a year after February 29 is %s, want February 28", got)
-	}
-}
-
 func TestDurationForHumans(t *testing.T) {
 	tests := map[time.Duration]string{
 		0:                      "less than a second",

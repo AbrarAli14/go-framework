@@ -82,7 +82,6 @@ type tag struct {
 	rest    string
 }
 
-// tags resolves the request's layers and returns the head's tags.
 func (st *state) tags(above []Head) ([]tag, error) {
 	st.mu.Lock()
 	var own Head
@@ -135,7 +134,7 @@ func (st *state) tags(above []Head) ([]tag, error) {
 		if origin == "" {
 			continue
 		}
-		b.add(tag{"preconnect:" + origin, "link", attributes("rel", "preconnect", "href", origin) + ">"})
+		b.add(tag{preconnectKey(origin), "link", attributes("rel", "preconnect", "href", origin) + ">"})
 	}
 	b.preloads(h.Preloads)
 	b.feeds(h.Feeds)
@@ -145,7 +144,7 @@ func (st *state) tags(above []Head) ([]tag, error) {
 		b.meta(name, "")
 	}
 	for _, link := range h.Links {
-		b.link(link, linkKey(link))
+		b.link(link, link.key())
 	}
 	for _, schema := range h.Schemas {
 		document, err := jsonLD(schema)
@@ -159,7 +158,6 @@ func (st *state) tags(above []Head) ([]tag, error) {
 	return b.tags, nil
 }
 
-// openGraph adds the Open Graph tags, when the head has any.
 func (b *builder) openGraph(h Head, title string) {
 	if h.Type == "" && h.SiteName == "" && len(h.Images) == 0 && !b.hasMeta("og:") {
 		return
@@ -169,6 +167,10 @@ func (b *builder) openGraph(h Head, title string) {
 	b.meta("og:site_name", h.SiteName)
 	b.meta("og:title", title)
 	b.meta("og:description", h.Description)
+	if b.entries["og:image"] != "" {
+		b.meta("og:image", "")
+		return
+	}
 	for i, image := range h.Images {
 		key := "og:image:" + strconv.Itoa(i)
 		b.add(tag{key, "meta", attributes("property", "og:image", "content", b.absolute(image.URL)) + ">"})
@@ -181,7 +183,7 @@ func (b *builder) openGraph(h Head, title string) {
 }
 
 // twitter adds the Twitter card's tags, when the head has one, falling back
-// to the Open Graph title and description.
+// to the Open Graph title, description, and image.
 func (b *builder) twitter(h Head, title string) {
 	if h.TwitterCard == "" && !b.hasMeta("twitter:") {
 		return
@@ -190,13 +192,15 @@ func (b *builder) twitter(h Head, title string) {
 	b.meta("twitter:card", h.TwitterCard)
 	b.meta("twitter:title", b.value("og:title", title))
 	b.meta("twitter:description", b.value("og:description", h.Description))
-	if len(h.Images) > 0 {
+	if image := b.entries["og:image"]; image != "" {
+		b.meta("twitter:image", image)
+		b.meta("twitter:image:alt", b.entries["og:image:alt"])
+	} else if len(h.Images) > 0 {
 		b.meta("twitter:image", b.absolute(h.Images[0].URL))
 		b.meta("twitter:image:alt", h.Images[0].Alt)
 	}
 }
 
-// href returns the canonical link's URL.
 func (c *Canonical) href(page Page) string {
 	if c.url != "" {
 		return absolute(page.Root, c.url)
@@ -233,7 +237,6 @@ func (b *builder) add(t tag) {
 	}
 }
 
-// value returns the Meta entry with the name, or else fallback.
 func (b *builder) value(name, fallback string) string {
 	return cmp.Or(b.entries[name], fallback)
 }
@@ -254,7 +257,6 @@ func (b *builder) meta(name, fallback string) {
 	b.extra(name, name, b.value(name, fallback))
 }
 
-// extra adds a <meta> tag under its own key.
 func (b *builder) extra(key, name, content string) {
 	if content == "" {
 		return
@@ -276,11 +278,7 @@ func (b *builder) themeColors(colors []ThemeColor) {
 		if tc.Color == "" {
 			continue
 		}
-		b.add(tag{
-			"theme-color:" + tc.Media,
-			"meta",
-			attributes("name", "theme-color", "content", tc.Color, "media", tc.Media) + ">",
-		})
+		b.add(tag{tc.key(), "meta", attributes("name", "theme-color", "content", tc.Color, "media", tc.Media) + ">"})
 	}
 }
 
@@ -289,19 +287,8 @@ func (b *builder) icons(icons []Icon) {
 		if icon.Href == "" {
 			continue
 		}
-		rel := iconRel(icon)
-		attrs := attributes("rel", rel, "href", icon.Href)
-		if icon.Type != "" {
-			attrs += attributes("type", icon.Type)
-		}
-		if icon.Sizes != "" {
-			attrs += attributes("sizes", icon.Sizes)
-		}
-		if icon.Media != "" {
-			attrs += attributes("media", icon.Media)
-		}
-		key := "icon:" + rel + ":" + icon.Href + ":" + icon.Sizes + ":" + icon.Media
-		b.add(tag{key, "link", attrs + ">"})
+		attrs := attributes("rel", icon.rel(), "href", icon.Href, "type", icon.Type, "sizes", icon.Sizes, "media", icon.Media)
+		b.add(tag{icon.key(), "link", attrs + ">"})
 	}
 }
 
@@ -310,19 +297,12 @@ func (b *builder) preloads(preloads []Preload) {
 		if p.Href == "" || p.As == "" {
 			continue
 		}
-		attrs := attributes("rel", "preload", "href", p.Href, "as", p.As)
-		if p.Type != "" {
-			attrs += attributes("type", p.Type)
-		}
-		if p.CrossOrigin != "" {
-			attrs += attributes("crossorigin", p.CrossOrigin)
-		} else if p.As == "font" {
+		attrs := attributes("rel", "preload", "href", p.Href, "as", p.As, "type", p.Type, "crossorigin", p.CrossOrigin)
+		if p.CrossOrigin == "" && p.As == "font" {
 			attrs += " crossorigin"
 		}
-		if p.Media != "" {
-			attrs += attributes("media", p.Media)
-		}
-		b.add(tag{"preload:" + p.As + ":" + p.Href, "link", attrs + ">"})
+		attrs += attributes("media", p.Media)
+		b.add(tag{p.key(), "link", attrs + ">"})
 	}
 }
 
@@ -331,55 +311,71 @@ func (b *builder) feeds(feeds []Feed) {
 		if f.Href == "" || f.Type == "" {
 			continue
 		}
-		attrs := attributes("rel", "alternate", "type", f.Type)
-		if f.Title != "" {
-			attrs += attributes("title", f.Title)
-		}
-		attrs += attributes("href", f.Href)
-		b.add(tag{"feed:" + f.Type + ":" + f.Href, "link", attrs + ">"})
+		attrs := attributes("rel", "alternate", "type", f.Type, "title", f.Title, "href", f.Href)
+		b.add(tag{f.key(), "link", attrs + ">"})
 	}
 }
 
 func (b *builder) link(link Link, key string) {
-	attrs := attributes("rel", link.Rel, "href", b.absolute(link.Href))
-	if link.Hreflang != "" {
-		attrs += attributes("hreflang", link.Hreflang)
-	}
-	if link.Type != "" {
-		attrs += attributes("type", link.Type)
-	}
-	if link.Sizes != "" {
-		attrs += attributes("sizes", link.Sizes)
-	}
-	if link.As != "" {
-		attrs += attributes("as", link.As)
-	}
-	if link.Media != "" {
-		attrs += attributes("media", link.Media)
-	}
-	if link.Title != "" {
-		attrs += attributes("title", link.Title)
-	}
-	if link.CrossOrigin != "" {
-		attrs += attributes("crossorigin", link.CrossOrigin)
-	}
+	attrs := attributes(
+		"rel", link.Rel,
+		"href", b.absolute(link.Href),
+		"hreflang", link.Hreflang,
+		"type", link.Type,
+		"sizes", link.Sizes,
+		"as", link.As,
+		"media", link.Media,
+		"title", link.Title,
+		"crossorigin", link.CrossOrigin,
+	)
 	b.add(tag{key, "link", attrs + ">"})
 }
 
-func linkKey(link Link) string {
-	if link.Hreflang != "" || link.Rel == "prev" || link.Rel == "next" || link.Rel == "canonical" || link.Rel == "manifest" {
-		return "link:" + link.Rel + ":" + link.Hreflang
+// The keys identify a head's tags, both to Inertia's client and when a
+// higher layer's item replaces a lower one's.
+
+func (tc ThemeColor) key() string {
+	if tc.Media == "" {
+		return "theme-color"
 	}
 
-	return "link:" + link.Rel + ":" + link.Href + ":" + link.Type + ":" + link.Sizes + ":" + link.Media
+	return "theme-color:" + tc.Media
+}
+
+func (i Icon) key() string {
+	return "icon:" + i.rel() + ":" + i.Href + ":" + i.Sizes + ":" + i.Media
+}
+
+func (i Icon) rel() string {
+	return cmp.Or(i.Rel, "icon")
+}
+
+func preconnectKey(origin string) string {
+	return "preconnect:" + origin
+}
+
+func (p Preload) key() string {
+	return "preload:" + p.As + ":" + p.Href
+}
+
+func (f Feed) key() string {
+	return "feed:" + f.Type + ":" + f.Href
+}
+
+// key identifies a link by its language, or for a link of which a page has
+// one, such as rel="next", by its rel alone.
+func (l Link) key() string {
+	if l.Hreflang != "" || l.Rel == "prev" || l.Rel == "next" || l.Rel == "canonical" || l.Rel == "manifest" {
+		return "link:" + l.Rel + ":" + l.Hreflang
+	}
+
+	return "link:" + l.Rel + ":" + l.Href + ":" + l.Type + ":" + l.Sizes + ":" + l.Media
 }
 
 func (b *builder) absolute(path string) string {
 	return absolute(b.root, path)
 }
 
-// absolute returns path as a full URL against root, unless it's one
-// already.
 func absolute(root, path string) string {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "//") || root == "" {
 		return path
@@ -396,11 +392,14 @@ func property(name string) bool {
 	})
 }
 
-// attributes renders names and values in pairs as HTML attributes, each
-// with a leading space.
+// attributes renders names and non-empty values in pairs as HTML attributes,
+// each with a leading space.
 func attributes(pairs ...string) string {
 	var b strings.Builder
 	for i := 0; i < len(pairs); i += 2 {
+		if pairs[i+1] == "" {
+			continue
+		}
 		b.WriteString(" " + pairs[i] + `="` + escape(pairs[i+1]) + `"`)
 	}
 
@@ -423,8 +422,6 @@ func jsonLD(schema Schema) ([]byte, error) {
 	if err := json.Unmarshal(encoded, &properties); err != nil || properties == nil {
 		return nil, fmt.Errorf("head: the %s schema doesn't encode as a JSON object", kind)
 	}
-	delete(properties, "@context")
-	delete(properties, "@type")
 
 	var document any
 	if err := json.Unmarshal(encoded, &document); err != nil {
@@ -485,6 +482,6 @@ func empty(value any, path string) (string, string) {
 	return "", ""
 }
 
-// escape escapes text for the head's markup with the entities Laravel Classic
-// and Laravel Rust write, such as &#039; for an apostrophe.
+// escape encodes HTML special characters in head markup using &#039; for
+// apostrophes rather than html.EscapeString's &#39;.
 var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;").Replace

@@ -38,6 +38,7 @@ func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
 // entry names one.
 func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	var base *url.URL
+	var basePort string
 	var readers []*sql.DB
 	for _, entry := range cfg.ReadHosts {
 		replica := cfg
@@ -50,8 +51,9 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 					return nil, fmt.Errorf("db: the read host %s needs a database server's URL to take the rest of its URL from, such as postgres://user@primary/app, but the URL is %s", entry, redact(cfg.URL))
 				}
 				base = u
+				basePort = u.Port()
 			}
-			base.Host = withPort(entry, cfg.URL)
+			base.Host = withPort(entry, basePort)
 			replica.URL = base.String()
 		}
 		pool, _, err := openEndpoint(replica, driver)
@@ -65,15 +67,14 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	return readers, nil
 }
 
-// withPort returns host with rawURL's port when host names none, so a replica
-// listed as replica-1 shares the primary's port.
-func withPort(host, rawURL string) string {
-	u, _ := url.Parse(rawURL)
-	if (&url.URL{Host: host}).Port() != "" || u.Port() == "" {
+// withPort returns host with port when host names none, so a replica listed
+// as replica-1 shares the primary's port.
+func withPort(host, port string) string {
+	if (&url.URL{Host: host}).Port() != "" || port == "" {
 		return host
 	}
 
-	return net.JoinHostPort(strings.Trim(host, "[]"), u.Port())
+	return net.JoinHostPort(strings.Trim(host, "[]"), port)
 }
 
 // openEndpoint opens cfg.URL with driver, which must handle its scheme, since

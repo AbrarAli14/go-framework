@@ -75,11 +75,10 @@ func endCommandSpan(span trace.Span, err error) {
 	}
 	code := exitCode(err)
 	span.SetAttributes(attribute.Int("process.exit.code", code))
-	var failed error
-	if code != 0 {
-		failed = err
+	if code == 0 {
+		err = nil
 	}
-	telemetry.End(span, failed)
+	telemetry.End(span, err)
 }
 
 // shutDownTracing exports the spans that are still waiting, within five

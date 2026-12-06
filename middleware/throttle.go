@@ -127,23 +127,30 @@ func (m Throttle) key(r *web.Request, limit rate.Limit) string {
 	var key strings.Builder
 	key.WriteString("throttle")
 	if m.Bucket != "" {
-		key.WriteString("|bucket:" + strconv.Quote(m.Bucket))
+		key.WriteString("|bucket:")
+		key.WriteString(strconv.Quote(m.Bucket))
 	} else {
-		key.WriteString(":" + limit.String())
+		key.WriteByte(':')
+		key.WriteString(limit.String())
 		for _, more := range m.And {
-			key.WriteString(":" + more.String())
+			key.WriteByte(':')
+			key.WriteString(more.String())
 		}
 	}
-	user := auth.ID(r)
 	switch {
 	case m.Global:
 		key.WriteString("|global")
 	case m.By != "":
-		key.WriteString("|by:" + strconv.Quote(m.By))
-	case user != "":
-		key.WriteString("|user:" + user)
+		key.WriteString("|by:")
+		key.WriteString(strconv.Quote(m.By))
 	default:
-		key.WriteString("|ip:" + r.IP())
+		if user := auth.ID(r); user != "" {
+			key.WriteString("|user:")
+			key.WriteString(user)
+		} else {
+			key.WriteString("|ip:")
+			key.WriteString(r.IP())
+		}
 	}
 
 	return key.String()

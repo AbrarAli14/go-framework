@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 
 	"go.laravel.com/db"
@@ -94,10 +95,7 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 		return nil, err
 	}
 
-	changed := db.Values{}
-	for column, value := range row {
-		changed[column] = value
-	}
+	changed := maps.Clone(row)
 	for i, f := range s.fields {
 		if after := f.Value(v).Interface(); !reflect.DeepEqual(before[i], after) {
 			changed[f.Column] = after
@@ -137,12 +135,5 @@ func assign(field reflect.Value, value any) error {
 }
 
 func isNumber(kind reflect.Kind) bool {
-	switch kind {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
-		return true
-	}
-
-	return false
+	return isInteger(kind) || kind == reflect.Float32 || kind == reflect.Float64
 }

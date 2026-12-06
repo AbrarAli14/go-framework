@@ -311,7 +311,6 @@ func TestValidateComparesBoundValues(t *testing.T) {
 				"a": map[string]any{"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3},
 				"b": map[string]any{"price": "25", "at": "2026-06-01T14:00:00+02:00", "id": 3},
 			}, status: http.StatusUnprocessableEntity, invalid: []string{"items.0", "items.1", "a"}},
-			// Distinct values pass.
 			{body: map[string]any{
 				"items": []map[string]any{
 					{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},

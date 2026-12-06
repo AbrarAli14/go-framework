@@ -49,7 +49,12 @@ func UpperFirst(s string) string {
 	return mapFirst(s, unicode.ToTitle)
 }
 
-// mapFirst returns s with its first character changed by change.
+// LowerFirst converts the first character of s to lowercase. For example,
+// LowerFirst("Taylor") returns "taylor".
+func LowerFirst(s string) string {
+	return mapFirst(s, unicode.ToLower)
+}
+
 func mapFirst(s string, change func(rune) rune) string {
 	r, size := utf8.DecodeRuneInString(s)
 	if size == 0 {
@@ -100,12 +105,6 @@ func Camel(s string) string {
 	return LowerFirst(Studly(s))
 }
 
-// LowerFirst converts the first character of s to lowercase. For example,
-// LowerFirst("Taylor") returns "taylor".
-func LowerFirst(s string) string {
-	return mapFirst(s, unicode.ToLower)
-}
-
 // SplitUpper splits s before each uppercase letter. For example,
 // SplitUpper("laravelFramework") returns ["laravel", "Framework"], and
 // SplitUpper("LaravelAPI") returns ["Laravel", "A", "P", "I"].
@@ -136,27 +135,7 @@ func Slug(s string) string {
 // SlugWith converts s into a lowercase URL slug whose words are joined by
 // separator. For example, SlugWith("Hello World", "_") returns "hello_world".
 func SlugWith(s, separator string) string {
-	var words []string
-	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
-		words = append(words, strings.ToLower(word))
-	}
-
-	return strings.Join(words, separator)
-}
-
-// Limit truncates s to at most n characters and appends "..." when characters
-// are removed. For example, Limit("The quick brown fox", 9) returns
-// "The quick...". To use a custom suffix, call [LimitWith].
-func Limit(s string, n int) string {
-	return LimitWith(s, n, "...")
-}
-
-// Words truncates s to at most n whitespace-separated words and appends "..."
-// when words are removed. For example,
-// Words("Perfectly balanced, as all things should be.", 3) returns
-// "Perfectly balanced, as...". To use a custom suffix, call [WordsWith].
-func Words(s string, n int) string {
-	return WordsWith(s, n, "...")
+	return joinLower(strings.FieldsFunc(s, func(r rune) bool { return !isWordRune(r) }), separator)
 }
 
 // Squish trims leading and trailing whitespace from s and collapses every
@@ -271,7 +250,7 @@ func split(s string) []string {
 			words, word = flush(words, word), nil
 			continue
 		}
-		startsWord := unicode.IsUpper(r) && i > 0 && len(word) > 0 &&
+		startsWord := unicode.IsUpper(r) && len(word) > 0 &&
 			(unicode.IsLower(runes[i-1]) || unicode.IsDigit(runes[i-1]) || i+1 < len(runes) && unicode.IsLower(runes[i+1]))
 		if startsWord {
 			words, word = flush(words, word), nil

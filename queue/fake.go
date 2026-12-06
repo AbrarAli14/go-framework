@@ -1,6 +1,9 @@
 package queue
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // Recorder intercepts dispatched jobs and batches in tests instead of pushing
 // them to a driver. Jobs for which Records returns false still dispatch
@@ -78,18 +81,21 @@ func (q *Queue) recorded(out routed, delay time.Duration) bool {
 		Connection: out.connection,
 		Queue:      out.queue,
 		Delay:      delay,
-		Chain:      q.readBackChain(p.Chain.Jobs),
+		Chain:      q.readBackChain(p.Chain),
 		Batch:      p.Batch,
 	})
 
 	return true
 }
 
-func (q *Queue) readBackChain(links []link) []any {
-	jobs := make([]any, 0, len(links))
-	for _, l := range links {
+func (q *Queue) readBackChain(c chain) []any {
+	jobs := make([]any, 0, len(c.Jobs))
+	for _, l := range c.Jobs {
 		if l.Batch != nil {
-			jobs = append(jobs, q.batched(l.Batch))
+			spec := *l.Batch
+			spec.Connection = cmp.Or(spec.Connection, c.Connection)
+			spec.Queue = cmp.Or(spec.Queue, c.Queue)
+			jobs = append(jobs, q.batched(&spec))
 			continue
 		}
 		job, err := q.readBack(l.Job.Job, l.Job.Data, l.Job.value)
@@ -122,7 +128,7 @@ func (q *Queue) batched(spec *batchSpec) Batched {
 		Queue:         spec.Queue,
 	}
 	for _, member := range spec.Jobs {
-		jobs := q.readBackChain(member.Jobs)
+		jobs := q.readBackChain(member)
 		if len(jobs) == 1 {
 			b.Jobs = append(b.Jobs, jobs[0])
 		} else {
@@ -131,18 +137,4 @@ func (q *Queue) batched(spec *batchSpec) Batched {
 	}
 
 	return b
-}
-
-// UnknownJobError reports that a queued job's registered name does not match
-// any type listed in laravel.Options.Jobs, such as after a job type was
-// renamed. Because retrying cannot resolve an unknown type, the worker fails
-// the job permanently.
-type UnknownJobError struct {
-	// Job is the unregistered job name read from the payload.
-	Job string
-}
-
-// Error returns a message naming the unknown job and how to register it.
-func (e *UnknownJobError) Error() string {
-	return "queue: no job type is named " + e.Job + ": list it in laravel.Options.Jobs, or give the renamed type a JobName method that returns its old name"
 }

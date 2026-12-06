@@ -121,7 +121,6 @@ func (c chain) Retrieve(ctx context.Context) (Credentials, error) {
 	return Credentials{}, fmt.Errorf("%w: %s", ErrNoCredentials, strings.Join(tried, "; "))
 }
 
-// region is the region from the environment, or "".
 func (e environment) region() string {
 	return cmp.Or(e.getenv("AWS_REGION"), e.getenv("AWS_DEFAULT_REGION"))
 }

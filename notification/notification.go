@@ -135,7 +135,11 @@ func New(options Options) (*Notifier, error) {
 		}
 	}
 
-	return &Notifier{app: n}, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	return &Notifier{app: n}, nil
 }
 
 // Fake installs r to record all subsequent notifications instead of delivering

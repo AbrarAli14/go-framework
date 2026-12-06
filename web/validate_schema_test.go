@@ -358,8 +358,6 @@ type webDiamondForm struct {
 	Title string `json:"title"`
 }
 
-// --- Regression tests for validation audit hardening ---
-
 type nonDirectSometimesPtr struct {
 	Opt *validation.Sometimes[editProfileAddress] `json:"opt"`
 }
@@ -436,12 +434,7 @@ func TestFormsRunEveryRulesAndAuthorizeMethod(t *testing.T) {
 	})
 
 	t.Run("embedded authorize runs once and nested or bad authorize panics", func(t *testing.T) {
-		c1 := client(t, func(r *web.Request) *web.Response {
-			if _, err := r.Validate[formWithEmbeddedAuth](); err != nil {
-				return web.Fail(err)
-			}
-			return web.NoContent()
-		})
+		c1 := validateClient[formWithEmbeddedAuth](t)
 		authMixinACalls = 0
 		c1.PostJSON("/", map[string]any{"name": "ok"}).AssertStatus(http.StatusForbidden)
 		if authMixinACalls != 1 {
@@ -454,12 +447,7 @@ func TestFormsRunEveryRulesAndAuthorizeMethod(t *testing.T) {
 		}
 
 		// Two embedded structs defining Authorize both run.
-		c2 := client(t, func(r *web.Request) *web.Response {
-			if _, err := r.Validate[formWithTwoEmbeddedAuths](); err != nil {
-				return web.Fail(err)
-			}
-			return web.NoContent()
-		})
+		c2 := validateClient[formWithTwoEmbeddedAuths](t)
 		authMixinACalls, authMixinBCalls = 0, 0
 		c2.WithHeader("X-Auth-A", "ok").PostJSON("/", map[string]any{}).AssertStatus(http.StatusForbidden)
 		if authMixinACalls != 1 || authMixinBCalls != 1 {
@@ -552,12 +540,7 @@ func TestFormsRunEveryRulesAndAuthorizeMethod(t *testing.T) {
 
 		// Exported json:"-" embedded Authorize struct still runs (never silently skipped).
 		authMixinACalls = 0
-		cIgnoredAuth := client(t, func(r *web.Request) *web.Response {
-			if _, err := r.Validate[formWithJSONIgnoredAuthMixin](); err != nil {
-				return web.Fail(err)
-			}
-			return web.NoContent()
-		})
+		cIgnoredAuth := validateClient[formWithJSONIgnoredAuthMixin](t)
 		cIgnoredAuth.PostJSON("/", map[string]any{"name": "ok"}).AssertStatus(http.StatusForbidden)
 		if authMixinACalls != 1 {
 			t.Fatalf("json:\"-\" AuthMixinA.Authorize called %d times, want 1", authMixinACalls)

@@ -168,9 +168,9 @@ func (g *Generator) Verify(link *url.URL, ignore ...string) error {
 	if err != nil {
 		return ErrInvalidSignature
 	}
-	valid := false
-	for _, key := range append([]string{g.Key}, g.PreviousKeys...) {
-		// Every key is checked, so the time taken doesn't say which matched.
+	// Every key is checked, so the time taken doesn't say which matched.
+	valid := hmac.Equal(given, mac(g.Key, signed))
+	for _, key := range g.PreviousKeys {
 		if hmac.Equal(given, mac(key, signed)) {
 			valid = true
 		}

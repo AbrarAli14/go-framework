@@ -16,12 +16,11 @@
 //
 // A model that Laravel embeds gets a userProvided embedder called embedding,
 // which search:index adds to the index, and documents hold their embedding
-// under _vectors. A semantic or hybrid search sends the
-// terms' embedding with Meilisearch's hybrid parameter, whose semanticRatio
-// is 1 for a semantic search and the semantic weight's share of both weights
-// for a hybrid one, and MinSimilarity as the rankingScoreThreshold.
+// under _vectors. A semantic or hybrid search sends the terms' embedding with
+// Meilisearch's hybrid parameter, whose semanticRatio is 1 for a semantic
+// search and the semantic weight's share of both weights for a hybrid one,
+// and MinSimilarity as the rankingScoreThreshold.
 //
-// The search:index command creates each index and sends its settings.
 // Options merge into each search, replacing Laravel's parameters of the same
 // name. Meilisearch adds documents to an index in the background, so a
 // search may not find a write for a moment.
@@ -50,6 +49,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/internal/refusal"
 	"go.laravel.com/search"
 )
 
@@ -240,13 +240,11 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 		return fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
 	}
 
-	want := settings(index, e.settings.Embedder)
-	embedders, _ := want["embedders"].(map[string]any)
-	delete(want, "embedders")
+	want := settings(index)
 	// Meilisearch ranks by relevance before it sorts, and an order replaces
 	// relevance, so sort goes first among the index's ranking rules.
 	want["rankingRules"] = append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...)
-	if changed := changedEmbedders(current.Embedders, embedders); len(changed) > 0 {
+	if changed := changedEmbedders(current.Embedders, desiredEmbedders(index, e.settings.Embedder)); len(changed) > 0 {
 		want["embedders"] = changed
 	}
 	res, err = e.client().JSON(want).Patch(ctx, route)
@@ -260,19 +258,20 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 // changedEmbedders returns the embedders of want that differ from the
 // index's current ones, and nil for the embedder search:index set up when
 // MEILISEARCH_EMBEDDING_SOURCE is no longer set, so it goes.
-func changedEmbedders(current map[string]map[string]any, want map[string]any) map[string]any {
+func changedEmbedders(current, want map[string]map[string]any) map[string]any {
 	changed := map[string]any{}
 	if _, ok := current[laravelEmbedder]; ok && want[laravelEmbedder] == nil {
 		changed[laravelEmbedder] = nil
 	}
 	for name, embedder := range want {
-		for field, value := range embedder.(map[string]any) {
+		for field, value := range embedder {
 			// Meilisearch masks the API key it answers with.
 			if field == "apiKey" {
 				continue
 			}
 			if have, ok := current[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
 				changed[name] = embedder
+				break
 			}
 		}
 	}
@@ -329,12 +328,10 @@ func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte, 
 
 // settings returns the attributes that SyncIndex sets: the
 // searchableAttributes, the text fields with the heaviest first; the
-// filterableAttributes, the key and the fields tagged filterable; the
-// sortableAttributes, the key and the fields tagged sortable; and for a model
-// that Laravel embeds, a userProvided embedder called embedding, or else the
-// embedder that search:index sets up from embedder.
-func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[string]any {
-	text := slices.Clone(index.Text())
+// filterableAttributes, the key and the fields tagged filterable; and the
+// sortableAttributes, the key and the fields tagged sortable.
+func settings(index *search.Index) map[string]any {
+	text := index.Text()
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
 	searchable := make([]string, len(text))
 	for i, f := range text {
@@ -350,14 +347,21 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 		}
 	}
 
-	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
+	return map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
+}
+
+// desiredEmbedders returns the embedders that SyncIndex manages for index:
+// a userProvided embedder called embedding when Laravel embeds the model, or
+// the embedder that search:index sets up from embedder.
+func desiredEmbedders(index *search.Index, embedder config.MeilisearchEmbedder) map[string]map[string]any {
 	if index.Dimensions > 0 {
-		all["embedders"] = map[string]any{search.EmbeddingColumn: map[string]any{"source": "userProvided", "dimensions": index.Dimensions}}
-	} else if native := nativeEmbedder(index, embedder); native != nil {
-		all["embedders"] = map[string]any{laravelEmbedder: native}
+		return map[string]map[string]any{search.EmbeddingColumn: {"source": "userProvided", "dimensions": index.Dimensions}}
+	}
+	if native := nativeEmbedder(index, embedder); native != nil {
+		return map[string]map[string]any{laravelEmbedder: native}
 	}
 
-	return all
+	return nil
 }
 
 // laravelEmbedder names the embedder that search:index sets up from a
@@ -433,13 +437,15 @@ func filters(filters []search.Filter) string {
 	return strings.Join(conditions, " AND ")
 }
 
+var stringEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 // literal returns v, as documents hold it, as a Meilisearch filter value:
 // a quoted string with its quotes and backslashes escaped, or a number or a
 // boolean as itself.
 func literal(v any) string {
 	switch v := v.(type) {
 	case string:
-		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
+		return `"` + stringEscaper.Replace(v) + `"`
 	case bool:
 		return strconv.FormatBool(v)
 	case float64:
@@ -487,13 +493,5 @@ func answered(res *httpclient.Response, err error, method, route string) error {
 	if res.Successful() {
 		return nil
 	}
-	var failure struct {
-		Message string `json:"message"`
-	}
-	message := strings.TrimSpace(res.Text())
-	if json.Unmarshal(res.Body, &failure) == nil && failure.Message != "" {
-		message = failure.Message
-	}
-
-	return fmt.Errorf("search: Meilisearch answered `%s %s` with HTTP %d: %s", method, route, res.Status, message)
+	return fmt.Errorf("search: Meilisearch answered `%s %s` with HTTP %d: %s", method, route, res.Status, refusal.Message(res))
 }

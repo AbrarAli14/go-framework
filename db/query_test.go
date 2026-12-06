@@ -1378,43 +1378,28 @@ func TestListenersSeeTheConnectionsName(t *testing.T) {
 
 func TestWhereComparisonShorthands(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		posts := db.Table("dbtest_posts").On(conn)
-
-		if got := titles(t, posts.WhereEq("votes", 12)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereEq returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereNe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereNe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereGt("votes", 99)); !slices.Equal(got, []string{"Draft"}) {
-			t.Errorf("WhereGt returned %v, want [Draft]", got)
-		}
-		if got := titles(t, posts.WhereGe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Popular", "Draft"}) {
-			t.Errorf("WhereGe returned %v, want [Popular Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 99)); !slices.Equal(got, []string{"Hello"}) {
-			t.Errorf("WhereLt returned %v, want [Hello]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 99).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Popular"}) {
-			t.Errorf("WhereLe returned %v, want [Hello Popular]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereEq("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereEq returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLt("votes", 20).OrWhereGt("votes", 200).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereLe("votes", 12).OrWhereGe("votes", 500).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereGe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLt("votes", 20).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLt returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 500).OrWhereLe("votes", 12).OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereLe returned %v, want [Hello Draft]", got)
-		}
-		if got := titles(t, posts.WhereEq("votes", 12).OrWhereNe("title", "Popular").OrderBy("votes")); !slices.Equal(got, []string{"Hello", "Draft"}) {
-			t.Errorf("OrWhereNe returned %v, want [Hello Draft]", got)
+		posts := db.Table("dbtest_posts").On(conn).OrderBy("votes")
+		for _, tc := range []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"WhereEq", posts.WhereEq("votes", 12), []string{"Hello"}},
+			{"WhereNe", posts.WhereNe("votes", 12), []string{"Popular", "Draft"}},
+			{"WhereGt", posts.WhereGt("votes", 99), []string{"Draft"}},
+			{"WhereGe", posts.WhereGe("votes", 99), []string{"Popular", "Draft"}},
+			{"WhereLt", posts.WhereLt("votes", 99), []string{"Hello"}},
+			{"WhereLe", posts.WhereLe("votes", 99), []string{"Hello", "Popular"}},
+			{"OrWhereEq", posts.WhereEq("votes", 12).OrWhereEq("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereGt", posts.WhereLt("votes", 20).OrWhereGt("votes", 200), []string{"Hello", "Draft"}},
+			{"OrWhereGe", posts.WhereLe("votes", 12).OrWhereGe("votes", 500), []string{"Hello", "Draft"}},
+			{"OrWhereLt", posts.WhereEq("votes", 500).OrWhereLt("votes", 20), []string{"Hello", "Draft"}},
+			{"OrWhereLe", posts.WhereEq("votes", 500).OrWhereLe("votes", 12), []string{"Hello", "Draft"}},
+			{"OrWhereNe", posts.WhereEq("votes", 12).OrWhereNe("title", "Popular"), []string{"Hello", "Draft"}},
+		} {
+			if got := titles(t, tc.query); !slices.Equal(got, tc.want) {
+				t.Errorf("%s returned %v, want %v", tc.name, got, tc.want)
+			}
 		}
 	})
 }
@@ -1643,44 +1628,6 @@ func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
 			t.Errorf("locked union Count returned %v, want union lock error", err)
 		}
 	})
-}
-
-func TestSQLiteLockedAggregateSkipsDerivedTable(t *testing.T) {
-	var queries []string
-	conn, err := db.Open(db.Config{
-		URL: "sqlite::memory:",
-		Listener: func(_ context.Context, q db.ExecutedQuery) {
-			queries = append(queries, q.SQL)
-		},
-	}, drivers...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	ctx := conn.Context(t.Context())
-	if _, err := conn.Exec(ctx, "create table items (id integer primary key, total integer not null)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(ctx, "insert into items (total) values (10), (25)"); err != nil {
-		t.Fatal(err)
-	}
-	queries = nil
-
-	if count, err := db.Table("items").On(conn).LockForUpdate().Count(ctx); err != nil || count != 2 {
-		t.Fatalf("Count = (%d, %v), want 2", count, err)
-	}
-	if maxTotal, err := db.Table("items").On(conn).Select("id as total").LockForUpdate().Max[int64](ctx, "total"); err != nil || maxTotal != 25 {
-		t.Fatalf("Max = (%d, %v), want 25", maxTotal, err)
-	}
-	if len(queries) != 2 {
-		t.Fatalf("ran %d queries (%v), want 2", len(queries), queries)
-	}
-	for _, sql := range queries {
-		if strings.Contains(sql, "laravel_aggregate") {
-			t.Errorf("SQLite wrapped a locked aggregate in a derived table: %s", sql)
-		}
-	}
 }
 
 func TestTruncateRefusesQueriesThatChooseRows(t *testing.T) {

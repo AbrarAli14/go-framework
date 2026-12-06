@@ -267,58 +267,67 @@ func (s *SchemaBuilder) withoutForeignKeys(ctx context.Context, fn func(tx *DB) 
 	})
 }
 
-// postgresObjects finds the routines, domains, types, and sequences that no
-// table owns in the search path's schemas, without those of extensions, in
-// the order they drop.
-var postgresObjects = []struct{ drop, query string }{
-	{"drop routine if exists", `select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = any(current_schemas(false))
-		and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`},
-	{"drop domain if exists", `select format('%I.%I', n.nspname, t.typname) from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		where n.nspname = any(current_schemas(false)) and t.typtype = 'd'
-		and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')`},
-	{"drop type if exists", `select format('%I.%I', n.nspname, t.typname) from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		left join pg_class c on c.oid = t.typrelid
-		where n.nspname = any(current_schemas(false)) and (t.typtype in ('e', 'r') or (t.typtype = 'c' and c.relkind = 'c'))
-		and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')`},
-	{"drop sequence if exists", `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = any(current_schemas(false)) and c.relkind = 'S'
-		and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype in ('a', 'i', 'e'))`},
-}
+// postgresRelationsQuery lists DROP ... IF EXISTS statements for every
+// materialized view, view, table, and foreign table in the search path's
+// schemas that no extension owns.
+const postgresRelationsQuery = `select case c.relkind when 'm' then 1 when 'v' then 2 when 'r' then 3 when 'p' then 3 else 4 end as rank,
+	case c.relkind
+		when 'm' then 'drop materialized view if exists '
+		when 'v' then 'drop view if exists '
+		when 'f' then 'drop foreign table if exists '
+		else 'drop table if exists '
+	end || format('%I.%I', n.nspname, c.relname) as statement
+	from pg_class c join pg_namespace n on n.oid = c.relnamespace
+	where c.relkind in ('m', 'v', 'r', 'p', 'f') and n.nspname = any(current_schemas(false))
+	and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`
 
-// dropPostgresObjects drops the objects that postgresObjects finds.
-func (s *SchemaBuilder) dropPostgresObjects(ctx context.Context) error {
-	for _, objects := range postgresObjects {
-		names, err := s.db.Select[string](ctx, objects.query)
-		if err != nil {
-			return err
-		}
-		if len(names) > 0 {
-			if _, err := s.db.ExecContext(ctx, objects.drop+" "+strings.Join(names, ", ")+" cascade"); err != nil {
-				return err
-			}
-		}
+// postgresOtherObjectsQuery lists DROP ... IF EXISTS statements for the
+// routines, domains, types, and standalone sequences in the search path's
+// schemas that no extension owns.
+const postgresOtherObjectsQuery = `select 5 as rank,
+	'drop routine if exists ' || format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) as statement
+	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+	where p.prokind in ('f', 'p', 'a', 'w') and n.nspname = any(current_schemas(false))
+	and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+	union all
+	select case t.typtype when 'd' then 6 else 7 end,
+	case t.typtype when 'd' then 'drop domain if exists ' else 'drop type if exists ' end || format('%I.%I', n.nspname, t.typname)
+	from pg_type t join pg_namespace n on n.oid = t.typnamespace
+	left join pg_class c on c.oid = t.typrelid
+	where n.nspname = any(current_schemas(false)) and (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and c.relkind = 'c'))
+	and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')
+	union all
+	select 8, 'drop sequence if exists ' || format('%I.%I', n.nspname, c.relname)
+	from pg_class c join pg_namespace n on n.oid = c.relnamespace
+	where n.nspname = any(current_schemas(false)) and c.relkind = 'S'
+	and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid
+		and (d.deptype = 'e' or (d.deptype in ('a', 'i') and d.refclassid = 'pg_class'::regclass)))`
+
+// dropPostgres runs the DROP ... CASCADE statements produced by query in rank
+// order.
+func (s *SchemaBuilder) dropPostgres(ctx context.Context, query string) error {
+	statements, err := s.db.Select[string](ctx, "select statement || ' cascade' from ("+query+") objects order by rank, statement")
+	if err != nil {
+		return err
 	}
 
-	return nil
+	return s.run(ctx, statements)
+}
+
+// dropPostgresAll drops every user-owned relation, routine, domain, type, and
+// standalone sequence in the schemas on the PostgreSQL search path.
+func (s *SchemaBuilder) dropPostgresAll(ctx context.Context) error {
+	return s.dropPostgres(ctx, postgresRelationsQuery+" union all "+postgresOtherObjectsQuery)
 }
 
 // DropAllTables drops every table and view in the database along with their
-// rows, regardless of what created them. On PostgreSQL, it drops objects in the
-// current schema.
+// rows, regardless of what created them. On PostgreSQL, it drops materialized
+// views, views, tables, and foreign tables in the schemas on the search path,
+// leaving objects owned by extensions intact.
 func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 	switch s.dialect() {
 	case Postgres:
-		views, err := s.db.Select[string](ctx, "select table_name from information_schema.views where table_schema = current_schema()")
-		if err != nil {
-			return err
-		}
-		tables, err := s.db.Select[string](ctx, "select tablename from pg_catalog.pg_tables where schemaname = current_schema()")
-		if err != nil {
-			return err
-		}
-
-		return s.run(ctx, dropViewsAndTables(Postgres, views, tables, " cascade"))
+		return s.dropPostgres(ctx, postgresRelationsQuery)
 	case MySQL:
 		type mysqlObject struct {
 			Name string `db:"name"`
@@ -338,8 +347,16 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 			}
 		}
 
+		var statements []string
+		if len(views) > 0 {
+			statements = append(statements, "drop view if exists "+quoteAll(MySQL, views))
+		}
+		if len(tables) > 0 {
+			statements = append(statements, "drop table if exists "+quoteAll(MySQL, tables))
+		}
+
 		return s.withoutForeignKeys(ctx, func(tx *DB) error {
-			return tx.Schema().run(ctx, dropViewsAndTables(MySQL, views, tables, ""))
+			return tx.Schema().run(ctx, statements)
 		})
 	}
 
@@ -360,18 +377,4 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 
 		return tx.Schema().run(ctx, statements)
 	})
-}
-
-// dropViewsAndTables returns the statements that drop the views, then the
-// tables, each followed by suffix.
-func dropViewsAndTables(dialect Dialect, views, tables []string, suffix string) []string {
-	var statements []string
-	if len(views) > 0 {
-		statements = append(statements, "drop view if exists "+quoteAll(dialect, views)+suffix)
-	}
-	if len(tables) > 0 {
-		statements = append(statements, "drop table if exists "+quoteAll(dialect, tables)+suffix)
-	}
-
-	return statements
 }

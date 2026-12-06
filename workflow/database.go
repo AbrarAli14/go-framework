@@ -74,6 +74,20 @@ func (s *DatabaseStore) holding(id RunID, lease Lease) *db.Query {
 	return s.run(id).Where("status", "=", string(Running)).Where("lease_token", "=", string(lease))
 }
 
+// updateHolding updates the run while lease holds it, and returns
+// [ErrLeaseLost] when it no longer does.
+func (s *DatabaseStore) updateHolding(ctx context.Context, id RunID, lease Lease, values db.Values) error {
+	updated, err := s.holding(id, lease).Update(ctx, values)
+	if err != nil {
+		return err
+	}
+	if updated == 0 {
+		return ErrLeaseLost
+	}
+
+	return nil
+}
+
 func (s *DatabaseStore) checkLease(ctx context.Context, id RunID, lease Lease) error {
 	held, err := s.holding(id, lease).Exists(ctx)
 	if err != nil {
@@ -133,7 +147,6 @@ type attributeRow struct {
 	Value string `db:"value"`
 }
 
-// timeOrNull returns t, or nil for the zero time.
 func timeOrNull(t time.Time) any {
 	if t.IsZero() {
 		return nil
@@ -142,7 +155,6 @@ func timeOrNull(t time.Time) any {
 	return t
 }
 
-// nullable returns s, or nil when it's empty.
 func nullable(s string) any {
 	if s == "" {
 		return nil
@@ -151,7 +163,6 @@ func nullable(s string) any {
 	return s
 }
 
-// deref returns *p, or the zero value when p is nil.
 func deref[T any](p *T) T {
 	if p == nil {
 		var zero T
@@ -226,14 +237,12 @@ func (s *DatabaseStore) writeAttributes(ctx context.Context, id RunID, attribute
 	return s.table(attributesTable).Insert(ctx, rows...)
 }
 
-// releaseTokens gives up the runs' tokens.
 func (s *DatabaseStore) releaseTokens(ctx context.Context, ids []string) error {
 	_, err := s.table(waitsTable).WhereIn("run_id", ids).Delete(ctx)
 
 	return err
 }
 
-// forgetValues deletes the values the runs keep.
 func (s *DatabaseStore) forgetValues(ctx context.Context, ids []string) error {
 	_, err := s.table(resumesTable).WhereIn("run_id", ids).Delete(ctx)
 
@@ -551,34 +560,18 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, lease Lease
 
 // Renew implements [Store.Renew].
 func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease Lease, duration time.Duration) error {
-	renewed, err := s.holding(id, lease).Update(ctx, db.Values{"leased_until": time.Now().Add(duration)})
-	if err != nil {
-		return err
-	}
-	if renewed == 0 {
-		return ErrLeaseLost
-	}
-
-	return nil
+	return s.updateHolding(ctx, id, lease, db.Values{"leased_until": time.Now().Add(duration)})
 }
 
 // Release implements [Store.Release].
 func (s *DatabaseStore) Release(ctx context.Context, id RunID, lease Lease, outcome Outcome, now time.Time) error {
 	if outcome.Status != Completed && outcome.Status != Failed {
-		released, err := s.holding(id, lease).Update(ctx, db.Values{
+		return s.updateHolding(ctx, id, lease, db.Values{
 			"status":       string(Waiting),
 			"wake_at":      timeOrNull(outcome.WakeAt),
 			"leased_until": nil,
 			"lease_token":  nil,
 		})
-		if err != nil {
-			return err
-		}
-		if released == 0 {
-			return ErrLeaseLost
-		}
-
-		return nil
 	}
 
 	record, found, err := s.Find(ctx, id)
@@ -686,17 +679,18 @@ func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (boo
 func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord, error) {
 	resumed := db.Table(s.prefix + waitsTable).WhereNotNull("number").WhereNotNull("resumed_at").Select("run_id")
 	system := time.Now()
-	q := s.table(runsTable).WhereGroup(func(q *db.Query) *db.Query {
-		return q.WhereGroup(func(q *db.Query) *db.Query {
+	q := s.table(runsTable).
+		WhereGroup(func(q *db.Query) *db.Query {
 			return q.WhereIn("status", []string{string(Pending), string(Waiting)}).Where("wake_at", "<=", now)
-		}).OrWhereGroup(func(q *db.Query) *db.Query {
+		}).
+		OrWhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("status", "=", string(Running)).WhereGroup(func(q *db.Query) *db.Query {
 				return q.WhereNull("leased_until").OrWhere("leased_until", "<=", system)
 			})
-		}).OrWhereGroup(func(q *db.Query) *db.Query {
+		}).
+		OrWhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("status", "=", string(Waiting)).WhereIn("id", resumed)
 		})
-	})
 
 	return s.selectRuns(ctx, q.OrderBy("id"))
 }

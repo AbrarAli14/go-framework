@@ -35,39 +35,33 @@ func From(ctx context.Context) *Tracker {
 // Record associates field with the submitted sibling paths that contributed to
 // an omitted-default validation failure when ctx carries a [Tracker].
 func Record(ctx context.Context, field string, others []string) {
-	t := From(ctx)
-	if t == nil {
-		return
+	if t := From(ctx); t != nil {
+		t.Conflicts = merge(t.Conflicts, field, others)
 	}
-	if t.Conflicts == nil {
-		t.Conflicts = map[string][]string{}
-	}
-	existing := t.Conflicts[field]
-	for _, other := range others {
-		if !slices.Contains(existing, other) {
-			existing = append(existing, other)
-		}
-	}
-	t.Conflicts[field] = existing
 }
 
 // RecordDeps associates a failing field with the sibling paths read through
 // validation.Field.Other by the failing rule when ctx carries a [Tracker].
 func RecordDeps(ctx context.Context, field string, others []string) {
-	t := From(ctx)
-	if t == nil || len(others) == 0 {
-		return
+	if t := From(ctx); t != nil && len(others) > 0 {
+		t.Deps = merge(t.Deps, field, others)
 	}
-	if t.Deps == nil {
-		t.Deps = map[string][]string{}
+}
+
+// merge adds the others that paths doesn't hold yet to field's paths.
+func merge(paths map[string][]string, field string, others []string) map[string][]string {
+	if paths == nil {
+		paths = map[string][]string{}
 	}
-	existing := t.Deps[field]
+	existing := paths[field]
 	for _, other := range others {
 		if !slices.Contains(existing, other) {
 			existing = append(existing, other)
 		}
 	}
-	t.Deps[field] = existing
+	paths[field] = existing
+
+	return paths
 }
 
 // RecordImplicit records that field had an active implicit rule evaluated.

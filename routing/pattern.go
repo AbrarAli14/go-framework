@@ -32,7 +32,7 @@ func expand(uri string) (paths, params []string, err error) {
 		}
 
 		switch kind {
-		case routepattern.Parameter:
+		case routepattern.Parameter, routepattern.Optional:
 			segments[i] = "{" + name + "}"
 		case routepattern.Wildcard:
 			segments[i] = "{" + name + "...}"
@@ -41,7 +41,6 @@ func expand(uri string) (paths, params []string, err error) {
 		switch {
 		case kind == routepattern.Optional:
 			required = min(required, i)
-			segments[i] = "{" + name + "}"
 		case required < len(segments):
 			return nil, nil, fmt.Errorf("only the last parameters of a path may be optional, and %q follows one", segment)
 		case kind == routepattern.Wildcard && i < len(segments)-1:

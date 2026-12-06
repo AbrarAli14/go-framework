@@ -74,5 +74,7 @@ func Date(t time.Time) Markdown {
 // linkPart keeps a value from closing the <...> it sits in or starting a
 // label.
 func linkPart(value string) string {
-	return strings.NewReplacer("|", "%7C", "<", "%3C", ">", "%3E").Replace(value)
+	return linkEscaper.Replace(value)
 }
+
+var linkEscaper = strings.NewReplacer("|", "%7C", "<", "%3C", ">", "%3E")

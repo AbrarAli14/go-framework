@@ -354,7 +354,6 @@ func TestHeadIconsThemeColorsHintsAndFeeds(t *testing.T) {
 		AssertSee(`<link rel="preload" href="/css/critical.css" as="style">`).
 		AssertSee(`<link rel="alternate" type="application/atom+xml" title="Acme Blog" href="/feed.atom">`)
 
-	// Verify Inertia data-inertia keys are unique and present on the new tags.
 	joinedTags := strings.Join(inertiaTags, "\n")
 	for _, want := range []string{
 		`<meta data-inertia="theme-color" name="theme-color" content="#ffffff">`,
@@ -386,5 +385,35 @@ func TestHeadIconsThemeColorsHintsAndFeeds(t *testing.T) {
 
 	if n := strings.Count(res.Body, `href="https://fonts.bunny.net"`); n != 1 {
 		t.Errorf("expected preconnect deduplication, got %d occurrences", n)
+	}
+}
+
+func TestMetaOpenGraphImageReplacesTheImages(t *testing.T) {
+	cfg := head.Config{Defaults: head.Head{
+		TwitterCard: "summary_large_image",
+		Images:      []head.Image{{URL: "/images/default.png", Alt: "Laravel", Width: 1200, Height: 630}},
+	}}
+	ctx := head.NewContext(context.Background(), cfg, head.Page{Name: "Laravel", Root: "https://example.com"})
+	head.Merge(ctx, head.Head{Meta: map[string]string{
+		"og:image":     "https://cdn.example.com/post.jpg",
+		"og:image:alt": "The post",
+	}})
+
+	out, err := head.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out, "default.png") || strings.Count(out, `property="og:image"`) != 1 || strings.Count(out, `property="og:image:alt"`) != 1 {
+		t.Errorf("want the Meta image alone, got:\n%s", out)
+	}
+	for _, want := range []string{
+		`<meta property="og:image" content="https://cdn.example.com/post.jpg">`,
+		`<meta name="twitter:image" content="https://cdn.example.com/post.jpg">`,
+		`<meta name="twitter:image:alt" content="The post">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
 	}
 }

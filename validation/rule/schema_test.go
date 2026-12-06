@@ -3,7 +3,6 @@ package rule_test
 import (
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -214,43 +213,12 @@ func (p *titleRequiredProvider) Rules() validation.Rules {
 	return validation.For(p, rule.Field(&p.Title, rule.Required))
 }
 
-func assertValidationPanics(t *testing.T, want string, fn func()) {
-	t.Helper()
-	defer func() {
-		got := recover()
-		if got == nil || !strings.Contains(fmt.Sprint(got), want) {
-			t.Fatalf("recovered %v, want panic containing %q", got, want)
-		}
-	}()
-	fn()
-}
-
-type policyRules interface {
-	Rules() validation.Rules
-}
-
 type withIgnoredPolicy struct {
-	policyRules `json:"-"`
-}
-
-type PolicyRules interface {
-	Rules() validation.Rules
-}
-
-type WithIgnoredPolicy struct {
-	PolicyRules `json:"-"`
-}
-
-type policyImpl struct {
-	Code string `json:"code"`
-}
-
-func (p *policyImpl) Rules() validation.Rules {
-	return validation.For(p, rule.Field(&p.Code, rule.Required))
+	unexportedRulesInterface `json:"-"`
 }
 
 type formWithPtrToIgnoredPolicy struct {
-	*WithIgnoredPolicy
+	*WrapperWithRulesInterface
 	Name string `json:"name"`
 }
 
@@ -285,20 +253,8 @@ func (c *customTextStructWithRules) Rules() validation.Rules {
 	return validation.For(c, rule.Field(&c.Inner, rule.Required))
 }
 
-// TestValidatorRunsEveryRulesMethodOrPanics checks that embedded and nested Rules methods run once each, and that a struct whose tags or methods the validator couldn't honor panics instead of skipping rules.
 func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 	t.Run("ambiguous JSON tags and unsupported rules panics", func(t *testing.T) {
-		expectPanic := func(t *testing.T, want string, fn func()) {
-			t.Helper()
-			defer func() {
-				value := recover()
-				if value == nil || !strings.Contains(fmt.Sprint(value), want) {
-					t.Errorf("recovered %v, want panic containing %q", value, want)
-				}
-			}()
-			fn()
-		}
-
 		t.Run("unreferenced wildcard or dotted JSON tag on parent or nested struct panics", func(t *testing.T) {
 			type starParent struct {
 				Billing *address `json:"*"`
@@ -310,7 +266,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 				Inner *starParent `json:"inner"`
 			}
 
-			// Bound validation panics even when Billing is nil and parent has no Rules().
 			expectPanic(t, `JSON name "*"`, func() {
 				_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 					Target: &starParent{},
@@ -323,7 +278,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 					Data:   map[string]any{},
 				})
 			})
-			// Even a nil pointer to a nested struct with a bad JSON tag panics immediately.
 			expectPanic(t, `JSON name "*"`, func() {
 				_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 					Target: &nestedStar{},
@@ -347,17 +301,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 	})
 
 	t.Run("duplicate JSON tags panic in validator", func(t *testing.T) {
-		expectPanic := func(t *testing.T, want string, fn func()) {
-			t.Helper()
-			defer func() {
-				value := recover()
-				if value == nil || !strings.Contains(fmt.Sprint(value), want) {
-					t.Errorf("recovered %v, want panic containing %q", value, want)
-				}
-			}()
-			fn()
-		}
-
 		type dupEmbeddedRules struct {
 			RulesInner `json:"Item"`
 			Item       string
@@ -411,20 +354,20 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 			Title string `json:"title"`
 		}
 
-		assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		expectPanic(t, `multiple fields with JSON name "Role"`, func() {
 			form := valueDiamondForm{}
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Target: &form,
 			})
 		})
-		assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		expectPanic(t, `multiple fields with JSON name "Role"`, func() {
 			form := valueDiamondForm{}
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Target: &form,
 				Data:   map[string]any{"Role": "admin", "title": "hi"},
 			})
 		})
-		assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		expectPanic(t, `multiple fields with JSON name "Role"`, func() {
 			form := ptrDiamondForm{}
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Target: &form,
@@ -565,50 +508,49 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 	})
 
 	t.Run("embedded rules unexported JSON ignored and interface never silently skipped", func(t *testing.T) {
-		assertValidationPanics(t, "unexported embedded struct", func() {
+		expectPanic(t, "unexported embedded struct", func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithUnexportedRulesEmbed{},
 			})
 		})
-		assertValidationPanics(t, "unexported embedded struct", func() {
+		expectPanic(t, "unexported embedded struct", func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithUnexportedPtrRulesEmbed{},
 			})
 		})
-		assertValidationPanics(t, `json:"-"`, func() {
+		expectPanic(t, `json:"-"`, func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithJSONIgnoredRulesEmbed{},
 			})
 		})
-		assertValidationPanics(t, `json:"-"`, func() {
+		expectPanic(t, `json:"-"`, func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithJSONIgnoredPtrRulesEmbed{},
 			})
 		})
-		assertValidationPanics(t, "unexported embedded interface", func() {
+		expectPanic(t, "unexported embedded interface", func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithUnexportedRulesInterface{},
 			})
 		})
-		assertValidationPanics(t, "returns int", func() {
+		expectPanic(t, "returns int", func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithBadRulesInterface{},
 			})
 		})
-		assertValidationPanics(t, "nil interface", func() {
+		expectPanic(t, "nil interface", func() {
 			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
 				Data:   map[string]any{},
 				Target: &formWithExportedRulesInterface{},
 			})
 		})
 
-		// Non-nil exported embedded interface invokes Rules at root.
 		got := validateTarget(t, &formWithExportedRulesInterface{
 			ExportedRulesInterface: &titleRequiredProvider{},
 		}, map[string]any{})
@@ -616,8 +558,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 			t.Errorf("root interface embed errors differ (-want +got):\n%s", diff)
 		}
 
-		// Non-nil exported embedded interface inside an exported embedded struct wrapper
-		// runs alongside the outer struct's own Rules.
 		got = validateTarget(t, &formWithWrappedRulesInterface{
 			WrapperWithRulesInterface: WrapperWithRulesInterface{
 				ExportedRulesInterface: &titleRequiredProvider{},
@@ -633,18 +573,6 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 	})
 
 	t.Run("nil embedded pointer struct rules and interfaces", func(t *testing.T) {
-		expectPanic := func(t *testing.T, want string, fn func()) {
-			t.Helper()
-			defer func() {
-				value := recover()
-				if value == nil || !strings.Contains(fmt.Sprint(value), want) {
-					t.Errorf("recovered %v, want panic containing %q", value, want)
-				}
-			}()
-			fn()
-		}
-
-		// Nil embedded pointer struct wrapping a json:"-" Rules interface must panic instead of silently skipping.
 		expectPanic(t, "nil pointer", func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 				Target: &formWithPtrToIgnoredPolicy{Name: "Taylor"},
@@ -652,22 +580,19 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 			})
 		})
 
-		// Initialized embedded pointer struct with non-nil Rules interface runs its Rules.
 		got := validateTarget(t, &formWithPtrToIgnoredPolicy{
-			WithIgnoredPolicy: &WithIgnoredPolicy{PolicyRules: &policyImpl{}},
-			Name:              "Taylor",
+			WrapperWithRulesInterface: &WrapperWithRulesInterface{ExportedRulesInterface: &titleRequiredProvider{}},
+			Name:                      "Taylor",
 		}, map[string]any{"name": "Taylor"})
-		if diff := cmp.Diff(map[string][]string{"code": {"The code field is required."}}, got); diff != "" {
+		if diff := cmp.Diff(map[string][]string{"title": {"The title field is required."}}, got); diff != "" {
 			t.Errorf("initialized interface embed errors differ (-want +got):\n%s", diff)
 		}
 
-		// Nil embedded pointer struct containing a nested struct with Rules still validates the nested struct.
 		got = validateTarget(t, &formWithNestedInPtrBase{Name: "Taylor"}, map[string]any{"name": "Taylor"})
 		if diff := cmp.Diff(map[string][]string{"inner.code": {"The inner.code field is required."}}, got); diff != "" {
 			t.Errorf("nested struct in nil pointer embed errors differ (-want +got):\n%s", diff)
 		}
 
-		// Unexported interface inside embedded struct panics in schema check.
 		expectPanic(t, "unexported embedded interface", func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 				Target: &withIgnoredPolicy{},
@@ -682,16 +607,9 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 				Birthday date.Date `json:"birthday"`
 			}
 			var f form
-			defer func() {
-				r := recover()
-				if r == nil {
-					t.Fatal("expected panic when referencing &f.Birthday.Year")
-				}
-				if !strings.Contains(fmt.Sprint(r), "scalar field") {
-					t.Fatalf("unexpected panic message: %v", r)
-				}
-			}()
-			_ = validation.For(&f, rule.Field(&f.Birthday.Year, rule.Min(2000)))
+			expectPanic(t, "scalar field", func() {
+				_ = validation.For(&f, rule.Field(&f.Birthday.Year, rule.Min(2000)))
+			})
 		})
 
 		t.Run("validation.For panics on custom TextUnmarshaler struct subfield", func(t *testing.T) {
@@ -699,54 +617,28 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 				Custom customTextStruct `json:"custom"`
 			}
 			var f form
-			defer func() {
-				r := recover()
-				if r == nil {
-					t.Fatal("expected panic when referencing &f.Custom.Inner")
-				}
-				if !strings.Contains(fmt.Sprint(r), "scalar field") {
-					t.Fatalf("unexpected panic message: %v", r)
-				}
-			}()
-			_ = validation.For(&f, rule.Field(&f.Custom.Inner, rule.Required))
+			expectPanic(t, "scalar field", func() {
+				_ = validation.For(&f, rule.Field(&f.Custom.Inner, rule.Required))
+			})
 		})
 
 		for _, tc := range []struct {
 			name   string
 			target any
 		}{
-			{
-				name:   "direct field",
-				target: &struct{ C customTextStructWithRules }{},
-			},
-			{
-				name:   "pointer field",
-				target: &struct{ C *customTextStructWithRules }{},
-			},
-			{
-				name:   "slice field",
-				target: &struct{ C []customTextStructWithRules }{},
-			},
-			{
-				name: "sometimes field",
-				target: &struct {
-					C validation.Sometimes[customTextStructWithRules]
-				}{},
-			},
+			{name: "direct field", target: &struct{ C customTextStructWithRules }{}},
+			{name: "pointer field", target: &struct{ C *customTextStructWithRules }{}},
+			{name: "slice field", target: &struct{ C []customTextStructWithRules }{}},
+			{name: "sometimes field", target: &struct {
+				C validation.Sometimes[customTextStructWithRules]
+			}{}},
 		} {
 			t.Run("checkSchema panics on nested TextUnmarshaler with Rules: "+tc.name, func(t *testing.T) {
-				defer func() {
-					r := recover()
-					if r == nil {
-						t.Fatal("expected panic for nested TextUnmarshaler struct defining Rules")
-					}
-					if !strings.Contains(fmt.Sprint(r), "TextUnmarshaler") {
-						t.Fatalf("unexpected panic message: %v", r)
-					}
-				}()
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-					Data:   map[string]any{},
-					Target: tc.target,
+				expectPanic(t, "TextUnmarshaler", func() {
+					_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+						Data:   map[string]any{},
+						Target: tc.target,
+					})
 				})
 			})
 		}

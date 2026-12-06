@@ -20,8 +20,11 @@ func cacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *red
 		return cache.New(own, cfg.Cache.Prefix), nil
 	}
 	store, err := cacheStores{cfg, conn, lockConn, redisConnections, packages}.open(cfg.Cache.Store, "CACHE_STORE is set to")
+	if err != nil {
+		return nil, err
+	}
 
-	return cache.New(store, cfg.Cache.Prefix), err
+	return cache.New(store, cfg.Cache.Prefix), nil
 }
 
 // namedCaches returns the function behind cache.Use. It opens each store

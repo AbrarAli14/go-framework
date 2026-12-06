@@ -1,7 +1,6 @@
 package laravel_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -48,27 +47,7 @@ func (o *outbox) Send(_ context.Context, email *mail.Email) error {
 	return nil
 }
 
-// logs is a log writer that requests and the worker may write at once.
-type logs struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *logs) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.buf.Write(p)
-}
-
-func (l *logs) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.buf.String()
-}
-
-func queuedMailClient(t *testing.T, cfg *config.Config, transport mail.Transport, written ...*logs) *laraveltest.Client {
+func queuedMailClient(t *testing.T, cfg *config.Config, transport mail.Transport, written ...*lockedBuffer) *laraveltest.Client {
 	options := queueOptions(cfg)
 	options.Mailers = map[string]mail.Transport{"log": transport}
 	if len(written) > 0 {
@@ -82,7 +61,7 @@ func TestAQueuedEmailIsEncryptedAndTheWorkerSendsIt(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
 		sent := &outbox{}
-		written := &logs{}
+		written := &lockedBuffer{}
 		client := queuedMailClient(t, cfg, sent, written)
 
 		customer := mail.Address{Email: "taylor@laravel.com"}
@@ -128,13 +107,7 @@ func TestAQueuedEmailFailsForGoodOnlyWhenTheProviderRejectsItForGood(t *testing.
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			permanent := status == 422
-			failed, waiting := 0, 1
-			if permanent {
-				failed, waiting = 1, 0
-			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			assertFailedForGood(client, status == 422)
 		}
 	})
 }
@@ -157,12 +130,7 @@ func TestAQueuedEmailThroughTheFailoverMailerRetriesWhileAMailerMayStillSendIt(t
 			}
 			client.Command("queue:work --stop-when-empty").AssertSuccessful()
 
-			failed, waiting := 0, 1
-			if second == 422 {
-				failed, waiting = 1, 0
-			}
-			client.AssertDatabaseCount("apptest_failed_jobs", failed)
-			client.AssertDatabaseCount("apptest_jobs", waiting)
+			assertFailedForGood(client, second == 422)
 		}
 	})
 }

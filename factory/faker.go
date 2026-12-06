@@ -155,8 +155,8 @@ func (f *Faker) Email() string {
 	})
 }
 
-// emailPart lowercases an ASCII name for an email local-part or username,
-// stripping punctuation such as apostrophes (for example, "O'Reilly" -> "oreilly").
+// emailPart lowercases an ASCII name for an email local part or username,
+// dropping punctuation, so O'Reilly becomes oreilly.
 func emailPart(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
@@ -274,12 +274,9 @@ func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
 	for range scale {
 		factor *= 10
 	}
-	lowScaled, ok := mulInt64(low, factor)
-	if !ok {
-		panic("factory: Decimal range overflows when scaled")
-	}
-	highScaled, ok := mulInt64(high, factor)
-	if !ok {
+	lowScaled, lowOK := mulInt64(low, factor)
+	highScaled, highOK := mulInt64(high, factor)
+	if !lowOK || !highOK {
 		panic("factory: Decimal range overflows when scaled")
 	}
 	span := uint64(highScaled) - uint64(lowScaled)
@@ -598,7 +595,6 @@ type Unique struct {
 // draws is how many repeated values Unique draws before it adds a number.
 const draws = 10
 
-// numbered adds n to value after a space, as in "Ayla Hirthe 2".
 func numbered(value string, n int) string {
 	return value + " " + strconv.Itoa(n)
 }

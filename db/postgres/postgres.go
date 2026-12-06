@@ -115,6 +115,9 @@ type connector struct{ sqldriver.Connector }
 
 func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
+	if pgxConn, ok := conn.(*stdlib.Conn); ok {
+		return replanning{pgxConn}, err
+	}
 	connectErr, ok := errors.AsType[*pgconn.ConnectError](err)
 	if !ok {
 		return conn, err
@@ -125,6 +128,41 @@ func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	}
 
 	return conn, err
+}
+
+// replanning runs a statement once more on its connection when PostgreSQL
+// refuses the plan the connection prepared, because the statement's columns
+// changed since, as a select * does when a deploy's migration adds a column.
+// pgx has already dropped the statement, so the second run prepares it again.
+// The first run failed before it did anything, so running it again is safe.
+// In a transaction the failure has aborted the transaction, so it stands.
+type replanning struct{ *pgxConn }
+
+// pgxConn names the embedded connection, so its Conn method stays promoted.
+type pgxConn = stdlib.Conn
+
+func (c replanning) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
+	result, err := c.pgxConn.ExecContext(ctx, query, args)
+	if c.replan(err) {
+		return c.pgxConn.ExecContext(ctx, query, args)
+	}
+
+	return result, err
+}
+
+func (c replanning) QueryContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
+	rows, err := c.pgxConn.QueryContext(ctx, query, args)
+	if c.replan(err) {
+		return c.pgxConn.QueryContext(ctx, query, args)
+	}
+
+	return rows, err
+}
+
+func (c replanning) replan(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+
+	return ok && pgErr.Code == "0A000" && pgErr.Routine == "RevalidateCachedQuery" && c.Conn().PgConn().TxStatus() == 'I'
 }
 
 type lastAttempt struct {

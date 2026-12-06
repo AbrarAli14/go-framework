@@ -88,7 +88,7 @@ func TestDueTasksRunAndOthersDont(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if due != 4 || ran.String() != "daily hourly window" && !sameSet(ran.String(), "daily hourly window") {
+		if due != 4 || !sameSet(ran.String(), "daily hourly window") {
 			t.Errorf("ran %q of %d due, want daily, hourly, and window of 4 due", ran.String(), due)
 		}
 	})
@@ -405,6 +405,7 @@ func TestTasksThatCantRun(t *testing.T) {
 	s.Command("schedule:run")
 	s.Command("emails:send 'unclosed")
 	s.Call("e", run).Between("08:00", "nine")
+	s.Call("f", run).OnQueue("emails")
 	s.Command("emails:send Taylor --force").Weekdays().At("08:00")
 
 	err := s.Check()
@@ -417,6 +418,7 @@ func TestTasksThatCantRun(t *testing.T) {
 		"the task schedule:run: the scheduler's commands can't be scheduled",
 		"has an unmatched quote or escape",
 		`the task e: the time "nine"`,
+		"the task f: OnQueue and OnConnection only apply to jobs scheduled with Schedule.Job",
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Check returned %v, want an error that says %s", err, want)
@@ -428,11 +430,26 @@ func TestTasksThatCantRun(t *testing.T) {
 }
 
 func TestCommandLinesSplitAsAShellSplitsThem(t *testing.T) {
-	s := newSchedule(nil, nil, nil)
-	task := s.Command(`slack:post '#deploys' "It's out" --by=Taylor\ Otwell # a comment`, "$HOME", "a b")
-	want := []string{"#deploys", "It's out", "--by=Taylor Otwell", "$HOME", "a b"}
-	if task.command != "slack:post" || strings.Join(task.args, "|") != strings.Join(want, "|") {
-		t.Errorf("split into %q %q, want slack:post %q", task.command, task.args, want)
+	tests := []struct {
+		line string
+		args []string
+		want []string
+	}{
+		{
+			line: `slack:post '#deploys' "It's out" --by=Taylor\ Otwell # a comment`,
+			args: []string{"$HOME", "a b"},
+			want: []string{"#deploys", "It's out", "--by=Taylor Otwell", "$HOME", "a b"},
+		},
+		{
+			line: `slack:post "C:\data\in.csv" "say \"hi\"" "cost \$5" "a\\b" "\d+" C:\\data`,
+			want: []string{`C:\data\in.csv`, `say "hi"`, `cost $5`, `a\b`, `\d+`, `C:\data`},
+		},
+	}
+	for _, test := range tests {
+		task := newSchedule(nil, nil, nil).Command(test.line, test.args...)
+		if task.command != "slack:post" || strings.Join(task.args, "|") != strings.Join(test.want, "|") {
+			t.Errorf("%s split into %q %q, want slack:post %q", test.line, task.command, task.args, test.want)
+		}
 	}
 }
 

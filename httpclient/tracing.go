@@ -20,20 +20,25 @@ import (
 // startSpan starts the span of one attempt of a request, as a child of
 // ctx's span, so each attempt is a span of its own that sends its own
 // traceparent. It returns a nil span when ctx has no span.
-func startSpan(ctx context.Context, method string, u *url.URL, attempt int) (context.Context, trace.Span) {
+func (c *Client) startSpan(ctx context.Context, method string, u *url.URL, attempt int) (context.Context, trace.Span) {
 	tracer := telemetry.Child(ctx)
 	if tracer == nil {
 		return ctx, nil
 	}
-	_, attrs := telemetry.MethodAttributes(method)
+	attrs := telemetry.MethodAttributes(method)
 	attrs = append(attrs,
-		attribute.String("url.full", spanURL(u)),
+		attribute.String("url.full", c.spanURL(u)),
 		attribute.String("server.address", u.Hostname()),
 	)
 	if port, err := strconv.Atoi(u.Port()); err == nil {
 		attrs = append(attrs, attribute.Int("server.port", port))
-	} else if port := map[string]int{"http": 80, "https": 443}[u.Scheme]; port > 0 {
-		attrs = append(attrs, attribute.Int("server.port", port))
+	} else {
+		switch u.Scheme {
+		case "http":
+			attrs = append(attrs, attribute.Int("server.port", 80))
+		case "https":
+			attrs = append(attrs, attribute.Int("server.port", 443))
+		}
 	}
 	if attempt > 1 {
 		attrs = append(attrs, attribute.Int("http.request.resend_count", attempt-1))
@@ -44,8 +49,12 @@ func startSpan(ctx context.Context, method string, u *url.URL, attempt int) (con
 
 // spanURL returns u for a span's url.full: without user info or a
 // fragment, and with each query string value replaced by REDACTED, keeping
-// the parameters' names.
-func spanURL(u *url.URL) string {
+// the parameters' names. When c redacts URLs, spanURL returns only the scheme
+// and host.
+func (c *Client) spanURL(u *url.URL) string {
+	if c.redactURL {
+		return originURL(u)
+	}
 	redacted := *u
 	redacted.User, redacted.Fragment, redacted.RawFragment = nil, "", ""
 	if redacted.RawQuery != "" {
@@ -81,21 +90,22 @@ func recordOutcome(span trace.Span, result sent, err error) error {
 	return err
 }
 
-// endSpan ends an attempt's span.
 func endSpan(span trace.Span, result sent, err error) {
 	if span != nil {
 		telemetry.End(span, recordOutcome(span, result, err))
 	}
 }
 
-func statusFailure(status int) error {
-	return telemetry.Failure{Type: strconv.Itoa(status), Description: "HTTP " + strconv.Itoa(status)}
+func statusFailure(status int) telemetry.Failure {
+	code := strconv.Itoa(status)
+
+	return telemetry.Failure{Type: code, Description: "HTTP " + code}
 }
 
 // TraceSummary describes the failure by the response's status, never its
 // body.
 func (e *StatusError) TraceSummary() (string, string) {
-	failure := statusFailure(e.Response.Status).(telemetry.Failure)
+	failure := statusFailure(e.Response.Status)
 
 	return failure.Type, failure.Description
 }
@@ -103,27 +113,25 @@ func (e *StatusError) TraceSummary() (string, string) {
 // TraceSummary describes the failure by its kind: timeout,
 // connection_refused, tls, dns, or _OTHER.
 func (e *ConnectionError) TraceSummary() (string, string) {
-	kind := "_OTHER"
-	var dnsErr *net.DNSError
-	var certErr *tls.CertificateVerificationError
-	var recordErr tls.RecordHeaderError
-	var alert tls.AlertError
-	var unknownAuthority x509.UnknownAuthorityError
-	var hostname x509.HostnameError
-	var invalid x509.CertificateInvalidError
 	switch {
 	case e.timeout || errors.Is(e.Err, context.DeadlineExceeded):
-		kind = "timeout"
+		return "timeout", "timeout"
 	case errors.Is(e.Err, syscall.ECONNREFUSED):
-		kind = "connection_refused"
-	case errors.As(e.Err, &dnsErr):
-		kind = "dns"
-	case errors.As(e.Err, &certErr), errors.As(e.Err, &recordErr), errors.As(e.Err, &alert),
-		errors.As(e.Err, &unknownAuthority), errors.As(e.Err, &hostname), errors.As(e.Err, &invalid):
-		kind = "tls"
+		return "connection_refused", "connection_refused"
+	case isError[*net.DNSError](e.Err):
+		return "dns", "dns"
+	case isError[*tls.CertificateVerificationError](e.Err), isError[tls.RecordHeaderError](e.Err), isError[tls.AlertError](e.Err),
+		isError[x509.UnknownAuthorityError](e.Err), isError[x509.HostnameError](e.Err), isError[x509.CertificateInvalidError](e.Err):
+		return "tls", "tls"
+	default:
+		return "_OTHER", "_OTHER"
 	}
+}
 
-	return kind, kind
+func isError[T error](err error) bool {
+	_, ok := errors.AsType[T](err)
+
+	return ok
 }
 
 // TraceSummary describes the failure without the body that didn't decode.

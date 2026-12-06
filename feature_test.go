@@ -396,7 +396,6 @@ func TestApplicationWideFeaturesHaveOneValue(t *testing.T) {
 	}
 }
 
-// countingStore counts reads.
 type countingStore struct {
 	feature.Store
 	reads atomic.Int64

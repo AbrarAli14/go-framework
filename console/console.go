@@ -19,9 +19,10 @@
 //	}
 //
 // For interactive commands, ask questions with [Console.Ask],
-// [Console.Confirm], [Console.Choice], and [Select], and track long-running
-// work with [Console.Progress], [Console.Spinner], and [Spin]. Return [Exit]
-// to terminate a command with a specific status code.
+// [Console.Confirm], [Console.Choice], and [Console.Select], and track
+// long-running work with [Console.Progress], [Console.Spinner], and
+// [Console.Spin]. Return [Exit] to terminate a command with a specific status
+// code.
 package console
 
 import (
@@ -139,22 +140,8 @@ func (c *Console) Stderr() io.Writer {
 	return c.stderr
 }
 
-// spaceAfterPrompt leaves one blank line after an answered prompt on a
-// terminal, before whatever output or prompt comes next.
-func (c *Console) spaceAfterPrompt() {
-	if c.answered {
-		c.answered = false
-		io.WriteString(c.stderr, "\n")
-	}
-}
-
 // Line writes text followed by a newline to standard output.
-func (c *Console) Line(text string) {
-	if c.Verbosity != Quiet {
-		c.spaceAfterPrompt()
-	}
-	c.above(func() { io.WriteString(c.Stdout(), text+"\n") })
-}
+func (c *Console) Line(text string) { c.print(c.Stdout(), text+"\n") }
 
 // NewLine writes a blank line to standard output.
 func (c *Console) NewLine() { c.Line("") }
@@ -173,10 +160,7 @@ func (c *Console) Linef(format string, args ...any) { c.Line(fmt.Sprintf(format,
 //		{"1025", c.Paint(console.Warning, "Overdue")},
 //	})
 func (c *Console) Table(headers []string, rows [][]string) {
-	if c.Verbosity != Quiet {
-		c.spaceAfterPrompt()
-	}
-	c.above(func() { io.WriteString(c.Stdout(), terminal.Boxed(headers, rows, terminal.Columns(c.stdout))) })
+	c.print(c.Stdout(), terminal.Boxed(headers, rows, terminal.Columns(c.stdout)))
 }
 
 // Tone identifies a semantic color role shared with Laravel's built-in
@@ -244,8 +228,7 @@ func (c *Console) Debug(message string) { c.detail(Debug, message) }
 
 func (c *Console) detail(level Verbosity, message string) {
 	if c.Verbosity >= level {
-		c.spaceAfterPrompt()
-		c.above(func() { io.WriteString(c.stderr, message+"\n") })
+		c.print(c.stderr, message+"\n")
 	}
 }
 
@@ -293,14 +276,29 @@ func (c *Console) message(marker string, tone terminal.Tone, message string) {
 // a terminal, the marker comes first and the message's later lines are
 // indented under its first.
 func (c *Console) write(w io.Writer, marker string, tone terminal.Tone, message string) {
-	if w != io.Discard {
-		c.spaceAfterPrompt()
-	}
 	if c.marks {
 		message = terminal.Marked(tone.Paint(marker, c.colors.stderr), message)
 	}
+	c.print(w, message+"\n")
+}
 
-	c.above(func() { io.WriteString(w, message+"\n") })
+// print writes text to w above any progress display, after the blank line
+// that follows an answered prompt. Nothing is written to [io.Discard], the
+// stream under [Quiet].
+func (c *Console) print(w io.Writer, text string) {
+	if w != io.Discard {
+		c.spaceAfterPrompt()
+	}
+	c.above(func() { io.WriteString(w, text) })
+}
+
+// spaceAfterPrompt leaves one blank line after an answered prompt on a
+// terminal, before whatever output or prompt comes next.
+func (c *Console) spaceAfterPrompt() {
+	if c.answered {
+		c.answered = false
+		io.WriteString(c.stderr, "\n")
+	}
 }
 
 // ExitError signals that a command should exit with a specific status code

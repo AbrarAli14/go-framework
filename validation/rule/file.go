@@ -32,7 +32,7 @@ func Mimes(types ...string) Check {
 			}
 			return sameExtension(want, extension)
 		})
-	}, map[string]string{"values": joined(types)})
+	}, map[string]string{"values": strings.Join(types, ", ")})
 }
 
 // Extensions requires an uploaded file whose client-supplied filename ends
@@ -42,8 +42,10 @@ func Mimes(types ...string) Check {
 func Extensions(extensions ...string) Check {
 	return upload("extensions", func(file validation.File) bool {
 		extension := strings.TrimPrefix(path.Ext(file.Name()), ".")
-		return slices.ContainsFunc(extensions, func(want string) bool { return strings.EqualFold(want, extension) })
-	}, map[string]string{"values": joined(extensions)})
+		return extension != "" && slices.ContainsFunc(extensions, func(want string) bool {
+			return strings.EqualFold(strings.TrimPrefix(want, "."), extension)
+		})
+	}, map[string]string{"values": strings.Join(extensions, ", ")})
 }
 
 func upload(name string, passes func(validation.File) bool, replace map[string]string) Check {

@@ -44,7 +44,8 @@ type Fake struct {
 	mu       sync.Mutex
 	patterns []pattern
 	prevent  bool
-	ran      []*process.Command
+
+	ran fake.List[*process.Command]
 }
 
 type pattern struct {
@@ -115,14 +116,12 @@ func (f *Fake) Run(cmd *process.Command) (*process.Result, error) {
 		answer = Result{}
 	}
 
-	// The answer may call back into the fake, so it runs without the lock...
+	// The answer may call back into the fake, so it runs without the lock.
 	res, err := answer.answer(cmd)
 	if errors.Is(err, process.ErrNotFaked) {
 		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.ran = append(f.ran, cmd)
+	f.ran.Add(cmd)
 
 	return res, err
 }
@@ -130,18 +129,15 @@ func (f *Fake) Run(cmd *process.Command) (*process.Result, error) {
 // Ran returns a copy of every recorded command, in the order they ran.
 // Commands rejected with [process.ErrNotFaked] are not included.
 func (f *Fake) Ran() []*process.Command {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return slices.Clone(f.ran)
+	return f.ran.All()
 }
 
 // AssertRan fails the test unless a command with the exact formatted command
 // line ran.
 func (f *Fake) AssertRan(command string) {
 	f.t.Helper()
-	if f.count(command) == 0 {
-		f.t.Errorf("processtest: expected `%s` to run, but it didn't. Ran:\n%s", command, describe(f.Ran()))
+	if ran := f.Ran(); count(ran, command) == 0 {
+		f.t.Errorf("processtest: expected `%s` to run, but it didn't. Ran:\n%s", command, describe(ran))
 	}
 }
 
@@ -149,8 +145,9 @@ func (f *Fake) AssertRan(command string) {
 // command line ran the exact number of times given by times.
 func (f *Fake) AssertRanTimes(command string, times int) {
 	f.t.Helper()
-	if ran := f.count(command); ran != times {
-		f.t.Errorf("processtest: expected `%s` to run %d times, but it ran %d. Ran:\n%s", command, times, ran, describe(f.Ran()))
+	ran := f.Ran()
+	if n := count(ran, command); n != times {
+		f.t.Errorf("processtest: expected `%s` to run %d times, but it ran %d. Ran:\n%s", command, times, n, describe(ran))
 	}
 }
 
@@ -158,8 +155,8 @@ func (f *Fake) AssertRanTimes(command string, times int) {
 // line ran.
 func (f *Fake) AssertNotRan(command string) {
 	f.t.Helper()
-	if f.count(command) > 0 {
-		f.t.Errorf("processtest: expected `%s` not to run, but it did. Ran:\n%s", command, describe(f.Ran()))
+	if ran := f.Ran(); count(ran, command) > 0 {
+		f.t.Errorf("processtest: expected `%s` not to run, but it did. Ran:\n%s", command, describe(ran))
 	}
 }
 
@@ -167,13 +164,9 @@ func (f *Fake) AssertNotRan(command string) {
 // exactly, in the same order.
 func (f *Fake) AssertRanInOrder(commands ...string) {
 	f.t.Helper()
-	ran := f.Ran()
-	lines := make([]string, len(ran))
-	for i, cmd := range ran {
-		lines[i] = cmd.String()
-	}
+	lines := commandLines(f.Ran())
 	if !slices.Equal(lines, commands) {
-		f.t.Errorf("processtest: expected exactly these processes to run, in order:\n%s\nRan:\n%s", indent(commands), describe(ran))
+		f.t.Errorf("processtest: expected exactly these processes to run, in order:\n%s\nRan:\n%s", indent(commands), indent(lines))
 	}
 }
 
@@ -199,24 +192,28 @@ func (f *Fake) AssertNothingRan() {
 	}
 }
 
-func (f *Fake) count(command string) int {
-	count := 0
-	for _, cmd := range f.Ran() {
+func count(ran []*process.Command, command string) int {
+	n := 0
+	for _, cmd := range ran {
 		if cmd.String() == command {
-			count++
+			n++
 		}
 	}
 
-	return count
+	return n
 }
 
-func describe(ran []*process.Command) string {
+func commandLines(ran []*process.Command) []string {
 	lines := make([]string, len(ran))
 	for i, cmd := range ran {
 		lines[i] = cmd.String()
 	}
 
-	return indent(lines)
+	return lines
+}
+
+func describe(ran []*process.Command) string {
+	return indent(commandLines(ran))
 }
 
 func indent(lines []string) string {

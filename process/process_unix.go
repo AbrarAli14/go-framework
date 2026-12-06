@@ -14,7 +14,7 @@ import (
 const shellProgram = "sh"
 
 func shell(ctx context.Context, script string) *exec.Cmd {
-	return exec.CommandContext(ctx, "sh", "-c", script)
+	return exec.CommandContext(ctx, shellProgram, "-c", script)
 }
 
 // prepare makes the process lead a new process group, so signals reach

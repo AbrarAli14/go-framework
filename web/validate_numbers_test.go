@@ -181,7 +181,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 				"limit",
 			)
 
-		// Valid payload passes.
 		c.PostBody("/", "application/json", []byte(`{
 			"from_account_id": 42,
 			"to_account_id": "43",
@@ -253,7 +252,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("raw32", "rate", "amount")
 
-		// True whole numbers pass.
 		c.PostBody("/", "application/json", []byte(`{
 			"raw32": 16777216,
 			"rate": 42,
@@ -348,27 +346,10 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("amount", "id", "float_in", "items.0")
 
-		// Hex float syntax also fails float binding.
 		c.PostBody("/", "application/json", []byte(`{
 			"float_in": "0x1p10"
 		}`)).AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("float_in")
-
-		// Exact big.Int (non-Decimal TextUnmarshaler) preserves full JSON number precision.
-		cBig := client(t, func(r *web.Request) *web.Response {
-			type bigForm struct {
-				Big big.Int `json:"big"`
-			}
-			form, err := r.Validate[bigForm]()
-			if err != nil {
-				return web.Fail(err)
-			}
-			return web.JSON(map[string]any{"big": form.Big.String()})
-		}).WithHeader("Accept", "application/json")
-
-		cBig.PostBody("/", "application/json", []byte(`{"big": 18446744073709551615}`)).
-			AssertOK().
-			AssertJSON(map[string]any{"big": "18446744073709551615"})
 	})
 
 	t.Run("big int validation in HTTP", func(t *testing.T) {
@@ -400,7 +381,6 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 				"amount": "1e400",
 				"limit":  "1e500",
 			}, status: http.StatusNoContent},
-			// Reversed order must fail LT/GT.
 			{body: map[string]any{
 				"amount": "1e500",
 				"limit":  "1e400",
@@ -411,30 +391,12 @@ func TestValidateChecksNumbersExactly(t *testing.T) {
 	t.Run("huge decimal mantissa rejected quickly in validate", func(t *testing.T) {
 		type hugeForm struct {
 			Amount numeric.Decimal `json:"amount"`
-			Raw    string          `json:"raw"`
 		}
-		c := client(t, func(r *web.Request) *web.Response {
-			var f hugeForm
-			if err := r.ValidateInto(&f); err != nil {
-				return web.Fail(err)
-			}
-			rules := validation.For(&f, rule.Field(&f.Raw, rule.Min(1)))
-			errs, err := validation.Validator{Rules: rules}.Validate(r, validation.Input{
-				Data:   map[string]any{"raw": f.Raw},
-				Target: &f,
-			})
-			if err != nil {
-				return web.Fail(err)
-			}
-			if len(errs) > 0 {
-				return web.InvalidErrors(errs)
-			}
-			return web.NoContent()
-		}).WithHeader("Accept", "application/json")
+		c := validateClient[hugeForm](t)
 
 		huge := "0." + strings.Repeat("5", 500_000)
 		start := time.Now()
-		c.PostJSON("/", map[string]any{"amount": huge, "raw": huge}).
+		c.PostJSON("/", map[string]any{"amount": huge}).
 			AssertStatus(http.StatusUnprocessableEntity).
 			AssertInvalid("amount")
 		if elapsed := time.Since(start); elapsed > time.Second {

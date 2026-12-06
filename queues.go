@@ -29,16 +29,16 @@ func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection
 
 	var errs []error
 	sqsOptions := func(name string, c config.QueueConnection) sqsqueue.Options {
-		options := sqsqueue.Options{Cache: b.cache, Logger: logger}
+		o := sqsqueue.Options{Cache: b.cache, Logger: logger}
 		if c.SQS.OverflowStore != "" {
 			store, err := b.namedCache(c.SQS.OverflowStore)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("laravel: the %s queue connection's OverflowStore can't be used: %w", name, err))
 			}
-			options.Cache = store
+			o.Cache = store
 		}
 
-		return options
+		return o
 	}
 	queueConnections := map[string]queue.Connection{}
 	for name, c := range cfg.Queue.Connections {
@@ -131,10 +131,9 @@ func databases(conn *db.DB, connections map[string]*db.DB) map[string]*db.DB {
 	return all
 }
 
-// checkQueueConnections fails when BROADCAST_QUEUE_CONNECTION or
-// MAIL_QUEUE_CONNECTION names a queue connection that can't take jobs,
-// such as one the queue doesn't have, or a redis connection whose Redis
-// connection isn't configured.
+// checkQueueConnections fails when a subsystem's *_QUEUE_CONNECTION setting
+// names a queue connection that can't take jobs, such as one the queue
+// doesn't have, or a redis connection whose Redis connection isn't configured.
 func checkQueueConnections(cfg *config.Config, q *queue.Queue) error {
 	var errs []error
 	for _, setting := range []struct{ name, connection, what string }{

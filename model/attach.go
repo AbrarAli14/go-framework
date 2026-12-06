@@ -184,7 +184,6 @@ func noChanges[K any]() Changes[K] {
 	return Changes[K]{Attached: []K{}, Detached: []K{}, Updated: []K{}}
 }
 
-// keySet returns the set of keys, by keyString.
 func keySet[K any](keys []K) map[string]bool {
 	set := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -194,13 +193,13 @@ func keySet[K any](keys []K) map[string]bool {
 	return set
 }
 
-// distinct returns keys without the repeats of an earlier key.
 func distinct[K any](keys []K) []K {
 	seen := map[string]bool{}
 
 	return slices.DeleteFunc(slices.Clone(keys), func(key K) bool {
-		repeated := seen[keyString(key)]
-		seen[keyString(key)] = true
+		ks := keyString(key)
+		repeated := seen[ks]
+		seen[ks] = true
 		return repeated
 	})
 }
@@ -398,7 +397,6 @@ func (j join) held(ctx context.Context) (*db.Query, error) {
 	return j.rows().WhereIn(j.relatedColumn, keys), nil
 }
 
-// rows starts a query of the model's join rows.
 func (j join) rows() *db.Query {
 	q := db.Table(j.table).Where(j.parentColumn, "=", j.key)
 	if j.morphColumn != "" {

@@ -112,7 +112,8 @@ func (c *Console) Progress(total int, message string) *Progress {
 
 // Spinner starts an animated spinner for work of unknown length under the
 // label message. End it with [Progress.Finish], [Progress.Cancel], or
-// [Progress.Fail], or use [Spin] to manage the lifecycle around a callback.
+// [Progress.Fail], or use [Console.Spin] to manage the lifecycle around a
+// callback.
 func (c *Console) Spinner(message string) *Progress {
 	return c.lone(-1, message)
 }

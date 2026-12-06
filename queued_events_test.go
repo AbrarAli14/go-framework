@@ -190,13 +190,7 @@ func TestJobsDispatchedThroughATransactionWaitForItsCommit(t *testing.T) {
 
 func TestTheWorkersQueueEventsReachTheApplicationsListeners(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createQueueTables(t, conn)
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "apptest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "apptest_failed_jobs"
-		cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+		useQueueTables(t, cfg, conn)
 		key := noteKey(t)
 		options := laravel.Options{
 			Config:  cfg,

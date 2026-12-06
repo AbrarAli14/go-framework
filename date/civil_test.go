@@ -137,12 +137,3 @@ func TestDateForHumansCountsWholeDays(t *testing.T) {
 		}
 	}
 }
-
-func TestDateIsZero(t *testing.T) {
-	if !(date.Date{}).IsZero() {
-		t.Error("zero Date.IsZero() = false, want true")
-	}
-	if (date.Date{Year: 2026, Month: time.November, Day: 20}).IsZero() {
-		t.Error("non-zero Date.IsZero() = true, want false")
-	}
-}

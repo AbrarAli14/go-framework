@@ -62,11 +62,11 @@ func Through(route string, params ...any) URLOption {
 // ResumeURL is pure and records nothing in the journal, so re-running a step
 // that builds a URL is safe. The built-in route responds with 202 Accepted, or
 // with 404 Not Found when no unfinished run owns the token, so a webhook
-// sender retries. Because the signature proves only that your
-// application issued the URL and not who opened it, anyone with the link
-// (including email link scanners) can trigger it. For sensitive actions, pass
-// [Through] pointing at an authenticated route, or link to a page whose form
-// submits to [Resume].
+// sender retries. Because the signature proves only that your application
+// issued the URL and not who opened it, anyone with the link (including email
+// link scanners) can trigger it. For sensitive actions, pass [Through]
+// pointing at an authenticated route, or link to a page whose form submits to
+// [Resume].
 func ResumeURL[T any](ctx context.Context, token Token[T], value T, options ...URLOption) (string, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -81,11 +81,11 @@ func ResumeURL[T any](ctx context.Context, token Token[T], value T, options ...U
 //
 //	callback, err := workflow.WebhookURL(ctx, Scan(o.ExpenseID))
 //
-// An empty body resumes the run with JSON null, while invalid JSON returns
-// 400 without resuming anything. The run decodes the body as
-// T, failing if decoding fails. Because anyone with the URL can post any JSON
-// body, use a type that matches the sender's payload or pass [Through] with a
-// handler that calls [Accept] to validate the payload before resuming.
+// An empty body resumes the run with JSON null, while invalid JSON returns 400
+// without resuming anything. The run decodes the body as T, failing if
+// decoding fails. Because anyone with the URL can post any JSON body, use a
+// type that matches the sender's payload or pass [Through] with a handler that
+// calls [Accept] to validate the payload before resuming.
 func WebhookURL[T any](ctx context.Context, token Token[T], options ...URLOption) (string, error) {
 	return signURL(ctx, string(token), "", options)
 }
@@ -175,7 +175,7 @@ func Accept[T any](r *web.Request) (Accepted[T], error) {
 	}
 
 	var value jsontext.Value
-	if fixed, ok := query[valueParam]; ok && len(fixed) > 0 {
+	if fixed := query[valueParam]; len(fixed) > 0 {
 		value = jsontext.Value(fixed[0])
 		if err := json.Unmarshal(value, &accepted.Value); err != nil {
 			return accepted, fmt.Errorf("workflow: the value of the resume URL doesn't decode as %T: %w", accepted.Value, err)

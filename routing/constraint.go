@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.laravel.com/web"
 )
@@ -22,47 +23,18 @@ type Constraint func(value string) bool
 
 // Number matches non-empty ASCII digit strings, such as "42".
 func Number(value string) bool {
-	if len(value) == 0 {
-		return false
-	}
-	for i := range len(value) {
-		if value[i] < '0' || value[i] > '9' {
-			return false
-		}
-	}
-
-	return true
+	return every(value, isDigit)
 }
 
 // Alpha matches non-empty ASCII letter strings, such as "taylor".
 func Alpha(value string) bool {
-	if len(value) == 0 {
-		return false
-	}
-	for i := range len(value) {
-		c := value[i]
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z') {
-			return false
-		}
-	}
-
-	return true
+	return every(value, isLetter)
 }
 
 // AlphaNumeric matches non-empty ASCII letter and digit strings, such as
 // "abc123".
 func AlphaNumeric(value string) bool {
-	if len(value) == 0 {
-		return false
-	}
-	for i := range len(value) {
-		c := value[i]
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9') {
-			return false
-		}
-	}
-
-	return true
+	return every(value, func(c byte) bool { return isLetter(c) || isDigit(c) })
 }
 
 // UUID matches a canonical UUID in any letter case, such as
@@ -71,41 +43,31 @@ func UUID(value string) bool {
 	if len(value) != 36 {
 		return false
 	}
-	if value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
-		return false
-	}
-	for i := range 36 {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			continue
-		}
-		c := value[i]
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
-			return false
+	for i := range len(value) {
+		switch i {
+		case 8, 13, 18, 23:
+			if value[i] != '-' {
+				return false
+			}
+		default:
+			if !isHex(value[i]) {
+				return false
+			}
 		}
 	}
 
 	return true
 }
 
+// crockford is the alphabet of a ULID, in both letter cases.
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz"
+
 // ULID matches a canonical ULID in any letter case, such as
 // "01ARZ3NDEKTSV4RRFFQ69G5FAV".
 func ULID(value string) bool {
-	if len(value) != 26 {
-		return false
-	}
-	if value[0] < '0' || value[0] > '7' {
-		return false
-	}
-	for i := 1; i < 26; i++ {
-		c := value[i]
-		if !('0' <= c && c <= '9' ||
-			'a' <= c && c <= 'h' || 'j' <= c && c <= 'k' || 'm' <= c && c <= 'n' || 'p' <= c && c <= 't' || 'v' <= c && c <= 'z' ||
-			'A' <= c && c <= 'H' || 'J' <= c && c <= 'K' || 'M' <= c && c <= 'N' || 'P' <= c && c <= 'T' || 'V' <= c && c <= 'Z') {
-			return false
-		}
-	}
-
-	return true
+	// The first character holds the top bits of a 48-bit timestamp.
+	return len(value) == 26 && '0' <= value[0] && value[0] <= '7' &&
+		every(value[1:], func(c byte) bool { return strings.IndexByte(crockford, c) >= 0 })
 }
 
 // In returns a [Constraint] that accepts only exact matches from values:
@@ -206,3 +168,22 @@ func (route *Route) constrained(handler web.Handler) web.Handler {
 		return handler(r)
 	}
 }
+
+// every reports whether value is non-empty and accepts holds for each of its
+// bytes.
+func every(value string, accepts func(c byte) bool) bool {
+	if value == "" {
+		return false
+	}
+	for i := range len(value) {
+		if !accepts(value[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isDigit(c byte) bool  { return '0' <= c && c <= '9' }
+func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+func isHex(c byte) bool    { return isDigit(c) || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F' }

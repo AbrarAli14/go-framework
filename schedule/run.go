@@ -469,12 +469,12 @@ func (t *Task) openOutput(config Config) (*os.File, error) {
 	if t.output == "" {
 		return nil, nil
 	}
-	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	mode := os.O_TRUNC
 	if t.appendOutput {
-		flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		mode = os.O_APPEND
 	}
 
-	return os.OpenFile(config.path(t.output), flags, 0o644)
+	return os.OpenFile(config.path(t.output), os.O_CREATE|os.O_WRONLY|mode, 0o644)
 }
 
 func (c Config) path(name string) string {
@@ -596,14 +596,15 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 			continue
 		}
 		seen[key] = true
-		locked, err := s.locked(ctx, task)
+		lock := s.config.Cache.RestoreLock(key, "")
+		locked, err := lock.IsLocked(ctx)
 		if err != nil {
 			return cleared, err
 		}
 		if !locked {
 			continue
 		}
-		if err := s.config.Cache.RestoreLock(key, "").ForceRelease(ctx); err != nil {
+		if err := lock.ForceRelease(ctx); err != nil {
 			return cleared, err
 		}
 		cleared = append(cleared, task.name)

@@ -167,7 +167,9 @@ func (q *Queue) members(jobs []any) ([]chain, error) {
 			if err != nil {
 				return nil, err
 			}
-			members = append(members, built)
+			if len(built.Jobs) > 0 {
+				members = append(members, built)
+			}
 			continue
 		}
 		links, err := q.links([]any{job})
@@ -191,6 +193,8 @@ func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay
 
 	if first.Batch != nil {
 		spec := *first.Batch
+		spec.Connection = cmp.Or(spec.Connection, c.Connection)
+		spec.Queue = cmp.Or(spec.Queue, c.Queue)
 		spec.Group = cmp.Or(spec.Group, c.Group)
 		spec.Options.Next = &rest
 

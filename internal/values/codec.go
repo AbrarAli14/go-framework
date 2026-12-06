@@ -45,21 +45,15 @@ func writeObject(enc *jsontext.Encoder, attrs []slog.Attr) error {
 // can't encode as a log line shows it, such as a duration or an error, is
 // its text, so a value added for the log lines never stops a dispatch.
 func encodeValue(value slog.Value) jsontext.Value {
-	text := func(s string) jsontext.Value {
-		raw, _ := json.Marshal(s)
-
-		return raw
+	if value.Kind() != slog.KindDuration {
+		v := value.Any()
+		if _, isErr := v.(error); !isErr {
+			if raw, err := json.Marshal(v); err == nil {
+				return raw
+			}
+		}
 	}
-	if value.Kind() == slog.KindDuration {
-		return text(value.String())
-	}
-	if _, ok := value.Any().(error); ok {
-		return text(value.String())
-	}
-	raw, err := json.Marshal(value.Any())
-	if err != nil {
-		return text(value.String())
-	}
+	raw, _ := json.Marshal(value.String())
 
 	return raw
 }

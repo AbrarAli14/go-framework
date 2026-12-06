@@ -29,6 +29,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 	for _, f := range db.Fields(t) {
 		if slices.Equal(f.Index, keyField.Index) {
 			ix.Key = Field{Column: f.Column, Kind: kindOf(keyField.Type), path: f.Index, goType: keyField.Type}
+			break
 		}
 	}
 

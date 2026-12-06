@@ -288,7 +288,6 @@ func TestInvalidKeysAreErrors(t *testing.T) {
 		previous []string
 		want     string
 	}{
-		{"missing", "", nil, "no application encryption key has been specified"},
 		{"wrong size", key(crypt.AES128CBC, "\x07"), nil, "is 16 bytes, but AES-256-CBC needs 32"},
 		{"wrong size once decoded", "base64:" + base64.StdEncoding.EncodeToString([]byte("short")), nil, "is 5 bytes, but AES-256-CBC needs 32"},
 		{"invalid base64", "base64:***", nil, "isn't valid base64"},

@@ -51,8 +51,10 @@ func viteTags(ctx context.Context, entries []string) (template.HTML, error) {
 		return "", err
 	}
 
-	if _, hot := assets.HotURL(); hot && config.From(ctx).App.Debug {
-		tags += template.HTML(reload.Script(config.From(ctx).App.BasePath, vite.CSPNonce(ctx)))
+	if _, hot := assets.HotURL(); hot {
+		if app := config.From(ctx).App; app.Debug {
+			tags += template.HTML(reload.Script(app.BasePath, vite.CSPNonce(ctx)))
+		}
 	}
 
 	return tags, nil

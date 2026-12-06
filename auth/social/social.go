@@ -20,8 +20,8 @@
 //		// sign them in with auth.Login.
 //	})
 //
-// An application adds other providers, such as GitLab or Okta, as an
-// [OAuth2] providers in laravel.Options.SocialProviders.
+// An application adds other providers, such as GitLab or Okta, as [OAuth2]
+// providers in laravel.Options.SocialProviders.
 package social
 
 import (
@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -379,10 +380,8 @@ func sessionKey(provider Provider) string {
 	return "_social." + string(provider)
 }
 
-// fakeKey is the context key of the fakes [Fake] and [FakeDenied] set.
 type fakeKey struct{}
 
-// A fake is the outcome of a faked login.
 type fake struct {
 	profile *Profile
 	err     error
@@ -410,14 +409,12 @@ func FakeDenied(ctx context.Context, provider Provider) context.Context {
 
 func withFake(ctx context.Context, provider Provider, outcome fake) context.Context {
 	// A copy leaves the contexts that already hold fakes as they are.
-	fakes := map[Provider]fake{provider: outcome}
-	if outer, ok := ctx.Value(fakeKey{}).(map[Provider]fake); ok {
-		for other, faked := range outer {
-			if other != provider {
-				fakes[other] = faked
-			}
-		}
+	outer, _ := ctx.Value(fakeKey{}).(map[Provider]fake)
+	fakes := maps.Clone(outer)
+	if fakes == nil {
+		fakes = map[Provider]fake{}
 	}
+	fakes[provider] = outcome
 
 	return context.WithValue(ctx, fakeKey{}, fakes)
 }

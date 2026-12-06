@@ -251,9 +251,9 @@ func TestAFailedStatementAbortsAHandlersTransactionAsItDoesOutsideATest(t *testi
 	})
 }
 
-// servers runs test on each database server, with the URL of a database
-// named name on it.
-func servers(t *testing.T, name string, test func(t *testing.T, serverURL, databaseURL string)) {
+// servers runs test on each database server, with the URL and name of a
+// database on it whose test copies it drops, now and when the test ends.
+func servers(t *testing.T, name string, test func(t *testing.T, databaseURL, name string)) {
 	for _, server := range []struct{ name, url string }{
 		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
 		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
@@ -266,9 +266,11 @@ func servers(t *testing.T, name string, test func(t *testing.T, serverURL, datab
 			if err != nil {
 				t.Fatal(err)
 			}
-			u.Path = "/" + name + "_" + server.name
+			name := name + "_" + server.name
+			u.Path = "/" + name
+			dropCopies(t, server.url, name)
 
-			test(t, server.url, u.String())
+			test(t, u.String(), name)
 		})
 	}
 }
@@ -313,9 +315,7 @@ func currentDatabase(t *testing.T, client *laraveltest.Client) string {
 }
 
 func TestRefreshDatabaseRebuildsACopyOfTheTestDatabase(t *testing.T) {
-	servers(t, "laraveltest_app", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
+	servers(t, "laraveltest_app", func(t *testing.T, databaseURL, name string) {
 		t.Setenv("DATABASE_URL", databaseURL)
 
 		// An earlier run built the copy from a version of the migration
@@ -349,14 +349,6 @@ func TestRefreshDatabaseRebuildsACopyOfTheTestDatabase(t *testing.T) {
 	})
 }
 
-func must[T any](value T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-
-	return value
-}
-
 // TestHelperHoldsATestDatabaseCopy is a test binary that claims a copy of
 // the test database and holds it until its standard input closes, for
 // TestRefreshDatabaseSkipsACopyAnotherBinaryHolds.
@@ -371,9 +363,7 @@ func TestHelperHoldsATestDatabaseCopy(t *testing.T) {
 }
 
 func TestRefreshDatabaseSkipsACopyAnotherBinaryHolds(t *testing.T) {
-	servers(t, "laraveltest_held", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
+	servers(t, "laraveltest_held", func(t *testing.T, databaseURL, name string) {
 		t.Setenv("DATABASE_URL", databaseURL)
 
 		holder := exec.Command(os.Args[0], "-test.run=^TestHelperHoldsATestDatabaseCopy$", "-test.count=1")
@@ -417,12 +407,7 @@ func TestRefreshDatabaseRefusesAURLWithoutADatabase(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://postgres@127.0.0.1:1")
 
 	failing := &recorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		laraveltest.New(failing, flights(""), laraveltest.RefreshDatabase)
-	}()
-	<-done
+	failing.run(func() { laraveltest.New(failing, flights(""), laraveltest.RefreshDatabase) })
 
 	want := "laraveltest: DATABASE_URL names no database, so RefreshDatabase can't name a test database beside it: add one, such as postgres://postgres@127.0.0.1/laravel"
 	if len(failing.failures) != 1 || failing.failures[0] != want {
@@ -430,7 +415,7 @@ func TestRefreshDatabaseRefusesAURLWithoutADatabase(t *testing.T) {
 	}
 }
 
-// recorder records the failures an assertion reports.
+// recorder is a test that records its failures instead of failing.
 type recorder struct {
 	testing.TB
 	failures []string
@@ -440,16 +425,25 @@ func (r *recorder) Errorf(format string, args ...any) {
 	r.failures = append(r.failures, strings.TrimSpace(fmt.Sprintf(format, args...)))
 }
 
-// Fatal records the failure and stops the goroutine, as t.Fatal does.
 func (r *recorder) Fatal(args ...any) {
 	r.Errorf("%s", fmt.Sprint(args...))
 	runtime.Goexit()
 }
 
-// Fatalf records the failure and stops the goroutine, as t.Fatalf does.
 func (r *recorder) Fatalf(format string, args ...any) {
 	r.Errorf(format, args...)
 	runtime.Goexit()
+}
+
+// run calls f on a goroutine of its own, which a failure that Fatal records
+// stops without stopping the test.
+func (r *recorder) run(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	<-done
 }
 
 func TestAFailedDatabaseAssertionShowsTheTablesRows(t *testing.T) {
@@ -524,10 +518,7 @@ func TestHelperClaimsACopyInABubble(t *testing.T) {
 }
 
 func TestRefreshDatabaseClaimsACopyInABubble(t *testing.T) {
-	servers(t, "laraveltest_bubble", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
-
+	servers(t, "laraveltest_bubble", func(t *testing.T, databaseURL, name string) {
 		helper := exec.Command(os.Args[0], "-test.run=^TestHelperClaimsACopyInABubble$", "-test.count=1")
 		helper.Env = append(os.Environ(), "LARAVELTEST_BUBBLE=1", "DATABASE_URL="+databaseURL)
 		if output, err := helper.CombinedOutput(); err != nil {
@@ -553,9 +544,7 @@ func TestHelperCountsTheFlights(t *testing.T) {
 }
 
 func TestRefreshDatabaseKeepsTheCopyItsBinaryBuilt(t *testing.T) {
-	servers(t, "laraveltest_kept", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
+	servers(t, "laraveltest_kept", func(t *testing.T, databaseURL, name string) {
 		count := func() string {
 			helper := exec.Command(os.Args[0], "-test.run=^TestHelperCountsTheFlights$", "-test.count=1")
 			helper.Env = append(os.Environ(), "LARAVELTEST_COUNT=1", "DATABASE_URL="+databaseURL)
@@ -613,9 +602,7 @@ func seeded(databaseURL string, runs *atomic.Int32) laravel.Options {
 }
 
 func TestSeedOnceSeedsEachCopyOnce(t *testing.T) {
-	servers(t, "laraveltest_seeded", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
+	servers(t, "laraveltest_seeded", func(t *testing.T, databaseURL, name string) {
 		t.Setenv("DATABASE_URL", databaseURL)
 		var runs atomic.Int32
 
@@ -633,12 +620,7 @@ func TestSeedOnceSeedsEachCopyOnce(t *testing.T) {
 		}
 
 		failing := &recorder{TB: t}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			laraveltest.New(failing, seeded("", &runs), laraveltest.RefreshDatabase)
-		}()
-		<-done
+		failing.run(func() { laraveltest.New(failing, seeded("", &runs), laraveltest.RefreshDatabase) })
 		want := "laraveltest: preparing the test database: this test seeds the database once with no seeders, but an earlier test of the package seeded it with `airports`; give every test of a package the same SeedOnce, such as in tests.New"
 		if len(failing.failures) != 1 || failing.failures[0] != want {
 			t.Errorf("the failures are %q, want %q", failing.failures, want)
@@ -664,12 +646,7 @@ func TestSeedRunsSeedersInTheClientsTransaction(t *testing.T) {
 	client.Seed("airports").AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SEEDED"})
 
 	failing := &recorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		laraveltest.New(failing, seeded("sqlite::memory:", &runs)).Seed("airports")
-	}()
-	<-done
+	failing.run(func() { laraveltest.New(failing, seeded("sqlite::memory:", &runs)).Seed("airports") })
 	want := "laraveltest: Seed needs RefreshDatabase, so a test can't write seed data to your development database"
 	if len(failing.failures) != 1 || failing.failures[0] != want {
 		t.Errorf("the failures are %q, want %q", failing.failures, want)
@@ -693,12 +670,7 @@ func TestTickRunsATickInTheClientsTransaction(t *testing.T) {
 		}
 
 		failing := &recorder{TB: t}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			laraveltest.New(failing, options, laraveltest.RefreshDatabase).Tick("book-fligth")
-		}()
-		<-done
+		failing.run(func() { laraveltest.New(failing, options, laraveltest.RefreshDatabase).Tick("book-fligth") })
 		if len(failing.failures) != 1 || failing.failures[0] != `laraveltest: the application has no tick named "book-fligth"` {
 			t.Errorf("the failures are %q", failing.failures)
 		}
@@ -758,9 +730,7 @@ func TestRefreshDatabaseLoadsTheSchemaDumpThenMigrates(t *testing.T) {
 	client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
 	client.AssertDatabaseCount("laraveltest_flights", 2)
 
-	servers(t, "laraveltest_dumped", func(t *testing.T, serverURL, databaseURL string) {
-		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
-		dropCopies(t, serverURL, name)
+	servers(t, "laraveltest_dumped", func(t *testing.T, databaseURL, name string) {
 		t.Setenv("DATABASE_URL", databaseURL)
 
 		// This binary built the copy before the application had a dump, so
@@ -805,7 +775,11 @@ func testPackage() string {
 }
 
 func testBinary(t *testing.T) string {
-	binary, err := os.ReadFile(must(os.Executable()))
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,15 +818,9 @@ func TestRefreshDatabaseUsesTheConnectionThatDefaultNames(t *testing.T) {
 	client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
 	client.AssertDatabaseCount("laraveltest_flights", 2)
 
-	// A name that isn't a connection fails the test.
 	options.Config.Database.Default = "sqlit"
 	failing := &recorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		laraveltest.New(failing, options, laraveltest.RefreshDatabase)
-	}()
-	<-done
+	failing.run(func() { laraveltest.New(failing, options, laraveltest.RefreshDatabase) })
 	if want := "laraveltest: DB_CONNECTION is `sqlit`, which isn't a connection in config.Database.Connections; its connections are `sqlite`"; !strings.Contains(strings.Join(failing.failures, "\n"), want) {
 		t.Errorf("an unknown connection failed with %q, want %q", failing.failures, want)
 	}

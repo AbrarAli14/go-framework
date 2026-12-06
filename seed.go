@@ -153,15 +153,14 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 	reported := false
 	ctx, run := a.seeding(ctx, func(name string, took time.Duration, err error) {
 		elapsed := terminal.Muted.Paint(terminal.Elapsed(took), terminal.Detect(c.Stderr()))
-		if err != nil {
-			if !reported {
-				reported = true
-				c.Errorf("%s failed  %s\n%s", name, elapsed, err)
-			} else {
-				c.Errorf("%s failed  %s", name, elapsed)
-			}
-		} else {
+		switch {
+		case err == nil:
 			c.Successf("%s  %s", name, elapsed)
+		case reported:
+			c.Errorf("%s failed  %s", name, elapsed)
+		default:
+			reported = true
+			c.Errorf("%s failed  %s\n%s", name, elapsed, err)
 		}
 	})
 	err := db.Transaction(conn.Context(ctx), func(ctx context.Context) error {
@@ -196,7 +195,7 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 //			return err
 //		}
 //
-//		// Add comments to the posts...
+//		// Add comments to the posts.
 //	}
 //
 // Each seeder runs at most once per seeding run, even when invoked by both

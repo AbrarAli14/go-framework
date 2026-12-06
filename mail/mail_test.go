@@ -53,7 +53,8 @@ func options(t *testing.T) laravel.Options {
 	cfg.App.Name = "Acme"
 	cfg.App.URL = "https://acme.test"
 	cfg.Mail.FromName = "Acme"
-	options := laravel.Options{
+
+	return laravel.Options{
 		Config:    cfg,
 		Views:     testviews.Files,
 		ViewFuncs: testviews.Funcs,
@@ -69,7 +70,6 @@ func options(t *testing.T) laravel.Options {
 			route.Get("/orders/{order}", func(r *web.Request) *web.Response { return web.HTML("") }).Name("orders.show")
 		}},
 	}
-	return options
 }
 
 // outbox is a mailer's transport that keeps what it sends, for a test that
@@ -94,8 +94,8 @@ func (o *outbox) sent() []*mail.Email {
 	return o.emails
 }
 
-// app returns a client of an application, whose options change may
-// change.
+// app returns a client of the test application. A non-nil change edits the
+// application's options first.
 func app(t *testing.T, change func(*laravel.Options)) *laraveltest.Client {
 	t.Helper()
 	o := options(t)
@@ -106,8 +106,6 @@ func app(t *testing.T, change func(*laravel.Options)) *laraveltest.Client {
 	return laraveltest.New(t, o)
 }
 
-// appContext returns a context that carries an application, whose options
-// change may change.
 func appContext(t *testing.T, change func(*laravel.Options)) context.Context {
 	t.Helper()
 
@@ -362,7 +360,7 @@ func TestAnEmailIsTracedFromItsRenderToItsSend(t *testing.T) {
 	client := app(t, func(o *laravel.Options) {
 		o.TracerProvider = sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 		o.Config.Mail.Mailer = "postmark"
-		o.Mailers = map[string]mail.Transport{"postmark": postmark, "resend": failing{}}
+		o.Mailers = map[string]mail.Transport{"postmark": postmark}
 	})
 
 	client.Post("/orders/42/ship", nil).AssertRedirect("/orders/42")
@@ -543,10 +541,10 @@ func TestAnEmailMayHaveATextViewOfItsOwn(t *testing.T) {
 }
 
 func TestAnApplicationReplacesOneMailComponent(t *testing.T) {
-	views := fstest.MapFS{"vendor/mail/button.html": {Data: []byte(`<a href="{{.URL}}" class="override">{{.Label}} →</a>`)}}
-	for _, name := range []string{"mails/order-shipped.html"} {
-		data, _ := fs.ReadFile(testviews.Files, name)
-		views[name] = &fstest.MapFile{Data: data}
+	shipped, _ := fs.ReadFile(testviews.Files, "mails/order-shipped.html")
+	views := fstest.MapFS{
+		"vendor/mail/button.html":  {Data: []byte(`<a href="{{.URL}}" class="override">{{.Label}} →</a>`)},
+		"mails/order-shipped.html": {Data: shipped},
 	}
 	ctx := appContext(t, func(o *laravel.Options) { o.Views = views })
 
@@ -584,33 +582,22 @@ func TestMailViewsEscapeWhatTheyShow(t *testing.T) {
 }
 
 func TestAddrBuildsRecipientAddresses(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{})
-	fake := mailtest.New(client)
-
-	err := mail.To(mail.Addr("ops@example.com")).
+	email, err := mail.To(mail.Addr("ops@example.com")).
 		CC(mail.Addr("taylor@laravel.com", "Taylor Otwell")).
-		Send(client.Context(), mail.Message{
-			Subject: "Deployed",
-			Text:    "Release live.",
-		})
+		Render(appContext(t, nil), mail.Message{Text: "Release live."})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	sent := fake.Sent[mail.Message]()
-	if len(sent) != 1 {
-		t.Fatalf("sent %d emails, want 1", len(sent))
+	if diff := cmp.Diff([]mail.Address{{Email: "ops@example.com"}}, email.To); diff != "" {
+		t.Errorf("To (-want +got):\n%s", diff)
 	}
-	email := sent[0]
-	if len(email.To) != 1 || email.To[0].Email != "ops@example.com" || email.To[0].Name != "" {
-		t.Errorf("To = %+v", email.To)
-	}
-	if len(email.CC) != 1 || email.CC[0].Email != "taylor@laravel.com" || email.CC[0].Name != "Taylor Otwell" {
-		t.Errorf("CC = %+v", email.CC)
+	if diff := cmp.Diff([]mail.Address{{Name: "Taylor Otwell", Email: "taylor@laravel.com"}}, email.CC); diff != "" {
+		t.Errorf("CC (-want +got):\n%s", diff)
 	}
 }
 
-func TestLogTransportLogsTextBodyAtInfo(t *testing.T) {
+func TestTheLogTransportLogsTheHTMLBodyOnlyAtDebug(t *testing.T) {
 	email := &mail.Email{
 		ID:      "msg-1",
 		From:    mail.Addr("app@example.com"),
@@ -620,25 +607,18 @@ func TestLogTransportLogsTextBodyAtInfo(t *testing.T) {
 		Text:    "Visit https://example.test/reset to reset your password.",
 	}
 
-	var infoBuf bytes.Buffer
-	infoLogger := slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := (mail.LogTransport{Logger: infoLogger}).Send(t.Context(), email); err != nil {
-		t.Fatal(err)
-	}
-	infoOut := infoBuf.String()
-	if !strings.Contains(infoOut, "Visit https://example.test/reset to reset your password.") {
-		t.Errorf("expected text body in info log, got:\n%s", infoOut)
-	}
-	if strings.Contains(infoOut, "<p>Click") {
-		t.Errorf("did not expect html body in info log, got:\n%s", infoOut)
-	}
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: level}))
+		if err := (mail.LogTransport{Logger: logger}).Send(t.Context(), email); err != nil {
+			t.Fatal(err)
+		}
 
-	var debugBuf bytes.Buffer
-	debugLogger := slog.New(slog.NewTextHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	if err := (mail.LogTransport{Logger: debugLogger}).Send(t.Context(), email); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(debugBuf.String(), "<p>Click https://example.test/reset</p>") {
-		t.Errorf("expected html body in debug log, got:\n%s", debugBuf.String())
+		if !strings.Contains(logged.String(), "Visit https://example.test/reset to reset your password.") {
+			t.Errorf("at %s, the log lacks the text body:\n%s", level, logged.String())
+		}
+		if shown := strings.Contains(logged.String(), "<p>Click"); shown != (level == slog.LevelDebug) {
+			t.Errorf("at %s, the log shows the HTML body: %v, want %v:\n%s", level, shown, level == slog.LevelDebug, logged.String())
+		}
 	}
 }

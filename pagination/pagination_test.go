@@ -169,6 +169,38 @@ func TestPageURLsKeepTheQueryStringOrAppendedValues(t *testing.T) {
 	}
 }
 
+func TestWithPathKeepsFragmentsAfterPaginationParameters(t *testing.T) {
+	page := pagination.Page{Number: 1, Size: 1}
+	items := []int{1, 2}
+	paginator := pagination.New(items[:1], 2, page)
+	simple := pagination.NewSimple(items, page)
+	next := pagination.Cursor{Values: map[string]any{"id": 1}}
+	cursor := pagination.NewCursor(items[:1], page, pagination.Cursor{}, next)
+
+	for _, tc := range []struct {
+		path string
+		base string
+	}{
+		{"/users#results", "/users?"},
+		{"/users?team=1#results", "/users?team=1&"},
+		{"/users#results?tab=all", "/users?"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			_, fragment, _ := strings.Cut(tc.path, "#")
+			want := tc.base + "page=2#" + fragment
+			if got := paginator.WithPath(tc.path).NextPageURL(); got != want {
+				t.Errorf("paginator link = %q, want %q", got, want)
+			}
+			if got := simple.WithPath(tc.path).NextPageURL(); got != want {
+				t.Errorf("simple paginator link = %q, want %q", got, want)
+			}
+			if got, want := cursor.WithPath(tc.path).NextPageURL(), tc.base+"cursor="+next.String()+"#"+fragment; got != want {
+				t.Errorf("cursor paginator link = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestPagesStayWithinRange(t *testing.T) {
 	for _, tc := range []struct {
 		page pagination.Page

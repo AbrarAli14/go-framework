@@ -21,20 +21,19 @@ import (
 	"go.laravel.com/str"
 )
 
-// queueCommands are the queue:* commands.
 func (a *App) queueCommands() []Command {
 	return []Command{
 		&queueWorkCommand{app: a},
-		&queueClearCommand{app: a},
+		&queueClearCommand{},
 		&queueRestartCommand{app: a},
 		&queuePauseCommand{app: a},
 		&queuePauseCommand{app: a, resume: true},
-		&queueFailedCommand{app: a},
+		&queueFailedCommand{},
 		&queueRetryCommand{app: a},
-		&queueForgetCommand{app: a},
-		&queueFlushCommand{app: a},
-		&queueRetryBatchCommand{app: a},
-		&queuePruneBatchesCommand{app: a},
+		&queueForgetCommand{},
+		&queueFlushCommand{},
+		&queueRetryBatchCommand{},
+		&queuePruneBatchesCommand{},
 	}
 }
 
@@ -146,7 +145,9 @@ loop:
 			job, err = worker.Reserve(ctx, unpaused)
 		}
 		switch {
-		case ctx.Err() != nil:
+		// A job reserved as the worker was told to stop already has an
+		// attempt counted, so it runs like the jobs in flight.
+		case ctx.Err() != nil && job == nil:
 			<-slots
 		case err != nil:
 			<-slots
@@ -303,7 +304,6 @@ func (s *workerSignals) check(ctx context.Context, c *console.Console, printing 
 }
 
 type queueClearCommand struct {
-	app   *App
 	queue string
 }
 
@@ -319,16 +319,17 @@ func (q *queueClearCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
-	connection := queue.From(ctx).DefaultConnection()
+	jobs := queue.From(ctx)
+	connection := jobs.DefaultConnection()
 	if len(c.Args) > 0 {
 		connection = c.Args[0]
 	}
-	own, ok := queue.From(ctx).QueueOf(connection)
+	own, ok := jobs.QueueOf(connection)
 	if !ok {
 		return fmt.Errorf("queue connection `%s` isn't defined", connection)
 	}
 	name := cmp.Or(q.queue, own)
-	deleted, err := queue.From(ctx).Clear(ctx, connection, name)
+	deleted, err := jobs.Clear(ctx, connection, name)
 	switch {
 	case err != nil:
 		return err
@@ -469,7 +470,7 @@ const failedNotKept = "Failed jobs aren't kept. The application has no database,
 
 var errFailedNotKept = errors.New("failed jobs aren't kept; the application has no database, or `config.Queue.Failed.Discard` is set")
 
-type queueFailedCommand struct{ app *App }
+type queueFailedCommand struct{}
 
 func (*queueFailedCommand) Name() string        { return "queue:failed" }
 func (*queueFailedCommand) Description() string { return "List failed queue jobs" }
@@ -609,7 +610,7 @@ func retry(ctx context.Context, c *console.Console, jobs []queue.FailedJob, retr
 	return ok
 }
 
-type queueForgetCommand struct{ app *App }
+type queueForgetCommand struct{}
 
 func (*queueForgetCommand) Name() string        { return "queue:forget" }
 func (*queueForgetCommand) Description() string { return "Delete a failed queue job" }
@@ -636,7 +637,6 @@ func (q *queueForgetCommand) Run(ctx context.Context, c *console.Console) error 
 }
 
 type queueFlushCommand struct {
-	app   *App
 	hours int
 }
 
@@ -670,7 +670,7 @@ func (f *queueFlushCommand) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-type queueRetryBatchCommand struct{ app *App }
+type queueRetryBatchCommand struct{}
 
 func (*queueRetryBatchCommand) Name() string        { return "queue:retry-batch" }
 func (*queueRetryBatchCommand) Description() string { return "Retry the failed jobs of batches" }
@@ -704,7 +704,6 @@ func (q *queueRetryBatchCommand) Run(ctx context.Context, c *console.Console) er
 }
 
 type queuePruneBatchesCommand struct {
-	app                          *App
 	hours, unfinished, cancelled int
 }
 

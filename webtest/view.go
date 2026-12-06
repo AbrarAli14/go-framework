@@ -142,10 +142,6 @@ func lookup(data any, path string) (any, bool) {
 			}
 			v = v.Elem()
 		}
-		if v.Kind() == reflect.Pointer && v.IsNil() {
-			return nil, false
-		}
-
 		orig := v
 		for v.Kind() == reflect.Pointer {
 			if v.IsNil() {

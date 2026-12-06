@@ -269,7 +269,7 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 	if err != nil {
 		return NewRun{}, fmt.Errorf("workflow: the workflow %s couldn't be encoded: %w", d.name, err)
 	}
-	context, err := encodeContext(ctx)
+	encodedContext, err := encodeContext(ctx)
 	if err != nil {
 		return NewRun{}, err
 	}
@@ -293,7 +293,7 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 		ID:         RunID(str.UUID7()),
 		Workflow:   d.name,
 		Input:      string(input),
-		Context:    context,
+		Context:    encodedContext,
 		Connection: connection,
 		Queue:      cmp.Or(p.queue, d.options.Queue, own, "default"),
 		CreatedAt:  now,

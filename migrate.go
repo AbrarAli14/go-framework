@@ -327,7 +327,7 @@ func (a *App) schemaDump(target migrationTarget, path string) (*db.SchemaDump, e
 
 	contents, err := os.ReadFile(a.basePath(path))
 	if errors.Is(err, fs.ErrNotExist) {
-		// As in Laravel Classic, migrate runs the migrations instead.
+		// Missing schema dump files fall back to running the migrations.
 		return nil, nil
 	}
 	if err != nil {
@@ -486,8 +486,12 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 	return nil
 }
 
-// migrationFile matches the name of a file that make:migration writes.
-var migrationFile = regexp.MustCompile(`^\d{4}_\d{2}_\d{2}_\d{6}_\w+\.go$`)
+var (
+	migrationFile        = regexp.MustCompile(`^\d{4}_\d{2}_\d{2}_\d{6}_\w+\.go$`)
+	migrationNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	createTablePattern   = regexp.MustCompile(`^create_(\w+?)(_table)?$`)
+	alterTablePattern    = regexp.MustCompile(`^.+_(?:to|from|in)_(\w+?)(_table)?$`)
+)
 
 // unlistedMigrations returns the migrations in the application's migrations
 // directory that it doesn't list. A server that has only the binary has no
@@ -515,7 +519,7 @@ func (a *App) unlistedMigrations() []string {
 func (a *App) makeMigration(c *console.Console, name, create, table string) error {
 	name = str.Snake(name)
 	function := str.Camel(name)
-	if !regexp.MustCompile(`^[a-z][a-z0-9_]*$`).MatchString(name) || token.IsKeyword(function) {
+	if !migrationNamePattern.MatchString(name) || token.IsKeyword(function) {
 		return fmt.Errorf("migration name `%s` needs to start with a letter and have only letters, digits, and underscores", name)
 	}
 	if strings.HasSuffix(name, "_test") {
@@ -645,9 +649,9 @@ var All = []db.Migration{
 // name the table instead.
 func migrationStub(pkg, function, name, create, table string) []byte {
 	if create == "" && table == "" {
-		if match := regexp.MustCompile(`^create_(\w+?)(_table)?$`).FindStringSubmatch(name); match != nil {
+		if match := createTablePattern.FindStringSubmatch(name); match != nil {
 			create = match[1]
-		} else if match := regexp.MustCompile(`^.+_(?:to|from|in)_(\w+?)(_table)?$`).FindStringSubmatch(name); match != nil {
+		} else if match := alterTablePattern.FindStringSubmatch(name); match != nil {
 			table = match[1]
 		}
 	}

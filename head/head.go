@@ -25,6 +25,7 @@
 package head
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -374,45 +375,27 @@ func ErrorPage(ctx context.Context, status int) {
 	st.status = status
 }
 
-// overlay returns low with high's values over it.
 func overlay(low, high Head) Head {
 	merged := low
-	for _, field := range []struct{ low, high *string }{
-		{&merged.Title, &high.Title},
-		{&merged.TitleTemplate, &high.TitleTemplate},
-		{&merged.Description, &high.Description},
-		{&merged.Robots, &high.Robots},
-		{&merged.Type, &high.Type},
-		{&merged.SiteName, &high.SiteName},
-		{&merged.TwitterCard, &high.TwitterCard},
-		{&merged.Manifest, &high.Manifest},
-	} {
-		if *field.high != "" {
-			*field.low = *field.high
-		}
-	}
-	if high.Canonical != nil {
-		merged.Canonical = high.Canonical
-	}
+	merged.Title = cmp.Or(high.Title, low.Title)
+	merged.TitleTemplate = cmp.Or(high.TitleTemplate, low.TitleTemplate)
+	merged.Description = cmp.Or(high.Description, low.Description)
+	merged.Robots = cmp.Or(high.Robots, low.Robots)
+	merged.Type = cmp.Or(high.Type, low.Type)
+	merged.SiteName = cmp.Or(high.SiteName, low.SiteName)
+	merged.TwitterCard = cmp.Or(high.TwitterCard, low.TwitterCard)
+	merged.Manifest = cmp.Or(high.Manifest, low.Manifest)
+	merged.Canonical = cmp.Or(high.Canonical, low.Canonical)
 	if len(high.Images) > 0 {
 		merged.Images = slices.Clone(high.Images)
 	}
 
-	merged.ThemeColors = mergeBy(low.ThemeColors, high.ThemeColors, func(a, b ThemeColor) bool {
-		return a.Media == b.Media
-	})
-	merged.Icons = mergeBy(low.Icons, high.Icons, func(a, b Icon) bool {
-		return iconRel(a) == iconRel(b) && a.Href == b.Href && a.Sizes == b.Sizes && a.Media == b.Media
-	})
-	merged.Preconnect = mergeBy(low.Preconnect, high.Preconnect, func(a, b string) bool {
-		return a == b
-	})
-	merged.Preloads = mergeBy(low.Preloads, high.Preloads, func(a, b Preload) bool {
-		return a.Href == b.Href && a.As == b.As
-	})
-	merged.Feeds = mergeBy(low.Feeds, high.Feeds, func(a, b Feed) bool {
-		return a.Href == b.Href && a.Type == b.Type
-	})
+	merged.ThemeColors = mergeBy(low.ThemeColors, high.ThemeColors, ThemeColor.key)
+	merged.Icons = mergeBy(low.Icons, high.Icons, Icon.key)
+	merged.Preconnect = mergeBy(low.Preconnect, high.Preconnect, preconnectKey)
+	merged.Preloads = mergeBy(low.Preloads, high.Preloads, Preload.key)
+	merged.Feeds = mergeBy(low.Feeds, high.Feeds, Feed.key)
+	merged.Links = mergeBy(low.Links, high.Links, Link.key)
 
 	if len(high.Meta) > 0 {
 		merged.Meta = map[string]string{}
@@ -424,34 +407,19 @@ func overlay(low, high Head) Head {
 		merged.Schemas = append(slices.Clone(low.Schemas), high.Schemas...)
 	}
 
-	merged.Links = mergeBy(low.Links, high.Links, sameLink)
-
 	return merged
 }
 
-func iconRel(i Icon) string {
-	if i.Rel != "" {
-		return i.Rel
+// mergeBy returns low with each of high's items replacing the item of low
+// with the same key, or else appended.
+func mergeBy[T any](low, high []T, key func(T) string) []T {
+	if len(high) == 0 {
+		return low
 	}
 
-	return "icon"
-}
-
-func sameLink(a, b Link) bool {
-	if a.Rel != b.Rel {
-		return false
-	}
-	if a.Hreflang != "" || b.Hreflang != "" || a.Rel == "prev" || a.Rel == "next" || a.Rel == "canonical" || a.Rel == "manifest" {
-		return a.Hreflang == b.Hreflang
-	}
-
-	return a.Href == b.Href && a.Type == b.Type && a.Sizes == b.Sizes && a.Media == b.Media
-}
-
-func mergeBy[T any](low, high []T, same func(a, b T) bool) []T {
 	merged := slices.Clone(low)
 	for _, item := range high {
-		if at := slices.IndexFunc(merged, func(existing T) bool { return same(existing, item) }); at >= 0 {
+		if at := slices.IndexFunc(merged, func(existing T) bool { return key(existing) == key(item) }); at >= 0 {
 			merged[at] = item
 		} else {
 			merged = append(merged, item)

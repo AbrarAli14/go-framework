@@ -42,7 +42,7 @@ func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 func (m TrustHosts) trusts(host, appURL string) bool {
 	patterns := m.Hosts
 	if len(patterns) == 0 {
-		app := strings.ToLower(appHost(appURL))
+		app := appHost(appURL)
 		return app == "*" || host == app || isSubdomain(host, app)
 	}
 
@@ -56,14 +56,14 @@ func (m TrustHosts) trusts(host, appURL string) bool {
 	})
 }
 
-// appHost returns the host of appURL, parsing each URL once.
+// appHost returns the lowercase host of appURL, parsing each URL once.
 func appHost(appURL string) string {
 	if host, ok := appHosts.Load(appURL); ok {
 		return host.(string)
 	}
 	var host string
 	if parsed, err := url.Parse(appURL); err == nil {
-		host = parsed.Hostname()
+		host = strings.ToLower(parsed.Hostname())
 	}
 	appHosts.Store(appURL, host)
 

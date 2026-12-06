@@ -129,7 +129,7 @@ func TestUniqueValuesDontRepeat(t *testing.T) {
 	fake := &factory.Faker{Seed: 1}
 
 	// Far more emails than the lists of names can make, so Unique has to
-	// add numbers to them...
+	// add numbers to them.
 	seen := map[string]bool{}
 	for range 20_000 {
 		email := fake.Unique().Email()
@@ -140,7 +140,7 @@ func TestUniqueValuesDontRepeat(t *testing.T) {
 	}
 
 	// Three words from the list repeat soon, and so do phone numbers in the
-	// 555 range...
+	// 555 range.
 	for name, next := range map[string]func() string{"Slug": fake.Unique().Slug, "PhoneNumber": fake.Unique().PhoneNumber, "URL": fake.Unique().URL} {
 		seen := map[string]bool{}
 		for range 5_000 {

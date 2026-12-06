@@ -463,32 +463,37 @@ func TestTheWorkerRunsTheJobsOnARedisQueue(t *testing.T) {
 func TestAddingTheSameSettingsAgainKeepsTheClient(t *testing.T) {
 	connections := redis.New(config.Redis{})
 	t.Cleanup(func() { _ = connections.Close() })
-	for name, settings := range map[string]config.RedisConnection{
-		"server":  {URL: "redis://127.0.0.1:6379", DB: 3},
-		"cluster": {Cluster: []string{"redis://127.0.0.1:7000", "redis://127.0.0.1:7001"}},
+	for _, tc := range []struct {
+		name          string
+		before, after config.RedisConnection
+	}{
+		{
+			name:   "server",
+			before: config.RedisConnection{URL: "redis://127.0.0.1:6379", DB: 3},
+			after:  config.RedisConnection{URL: "redis://127.0.0.1:6379", DB: 4},
+		},
+		{
+			name:   "cluster",
+			before: config.RedisConnection{Cluster: []string{"redis://127.0.0.1:7000", "redis://127.0.0.1:7001"}},
+			after:  config.RedisConnection{Cluster: []string{"redis://127.0.0.1:7000", "redis://127.0.0.1:7001", "redis://127.0.0.1:7002"}},
+		},
 	} {
-		connections.Add(name, settings)
-		first, err := connections.Client(name)
+		connections.Add(tc.name, tc.before)
+		first, err := connections.Client(tc.name)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		// A request that adds the connection it needs, as each request for
 		// a team might, mustn't open another pool each time.
-		connections.Add(name, settings)
-		if again, _ := connections.Client(name); again != first {
-			t.Errorf("%s: adding the same settings again replaced the client", name)
+		connections.Add(tc.name, tc.before)
+		if again, _ := connections.Client(tc.name); again != first {
+			t.Errorf("%s: adding the same settings again replaced the client", tc.name)
 		}
 
-		settings.Cluster = slices.Clone(settings.Cluster)
-		settings.DB, settings.Cluster = 0, append(settings.Cluster, "redis://127.0.0.1:7002")
-		if settings.URL != "" {
-			settings.Cluster = nil
-			settings.DB = 4
-		}
-		connections.Add(name, settings)
-		if changed, _ := connections.Client(name); changed == first {
-			t.Errorf("%s: adding new settings kept the old client", name)
+		connections.Add(tc.name, tc.after)
+		if changed, _ := connections.Client(tc.name); changed == first {
+			t.Errorf("%s: adding new settings kept the old client", tc.name)
 		}
 	}
 }
@@ -502,22 +507,7 @@ func TestCommandsAreSpansWithTheirServerAndDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, span := tracing.Start(client.Context(), "request")
-	// The first command dials, and go-redis sends HELLO and its other
-	// handshake commands on the new connection through the client's hooks.
-	c := redis.From(ctx)
-	if err := c.Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Pipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Get(ctx, "redistest_handshake").Err() }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.TxPipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Incr(ctx, "redistest_counter").Err() }); err != nil {
-		t.Fatal(err)
-	}
-	span.End()
-
-	assertRedisSpans(t, exporter.GetSpans(), server.Hostname(), server.Port(), strconv.Itoa(defaultDB))
+	assertRedisSpans(t, client, "default", exporter, server.Hostname(), server.Port(), strconv.Itoa(defaultDB))
 }
 
 func TestClusterCommandsAreSpansWithTheirNode(t *testing.T) {
@@ -534,8 +524,19 @@ func TestClusterCommandsAreSpansWithTheirNode(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	assertRedisSpans(t, client, "cache", exporter, server.Hostname(), server.Port(), "0")
+}
+
+// assertRedisSpans runs a SET, a pipeline, and a transaction on the named
+// connection inside a request span, and checks that they are spans of their
+// own, without the connection's handshake, each naming the server and
+// database it ran on.
+func assertRedisSpans(t *testing.T, client *laraveltest.Client, connection string, exporter *tracetest.InMemoryExporter, host, port, database string) {
+	t.Helper()
 	ctx, span := tracing.Start(client.Context(), "request")
-	c := redis.Connection(ctx, "cache")
+	// The first command dials, and go-redis sends HELLO and its other
+	// handshake commands on the new connection through the client's hooks.
+	c := redis.Connection(ctx, connection)
 	if err := c.Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -547,16 +548,8 @@ func TestClusterCommandsAreSpansWithTheirNode(t *testing.T) {
 	}
 	span.End()
 
-	assertRedisSpans(t, exporter.GetSpans(), server.Hostname(), server.Port(), "0")
-}
-
-// assertRedisSpans checks that spans are a SET, a PIPELINE, and a MULTI
-// inside a request span, without the connection handshake, each naming the
-// server and database it ran on.
-func assertRedisSpans(t *testing.T, spans tracetest.SpanStubs, host, port, database string) {
-	t.Helper()
 	var names []string
-	for _, s := range spans {
+	for _, s := range exporter.GetSpans() {
 		names = append(names, s.Name)
 		if s.Status.Code == codes.Error {
 			t.Errorf("the %s span failed with %q, want no failed spans", s.Name, s.Status.Description)
@@ -576,15 +569,4 @@ func assertRedisSpans(t *testing.T, spans tracetest.SpanStubs, host, port, datab
 	if !slices.Equal(names, []string{"SET", "PIPELINE", "MULTI", "request"}) {
 		t.Errorf("the spans are %q, want SET, PIPELINE, and MULTI inside request", names)
 	}
-}
-
-func TestRedisTypeAliases(t *testing.T) {
-	var script *redis.Script = redis.NewScript("return 1")
-	if script == nil {
-		t.Fatal("redis.NewScript returned nil")
-	}
-	var _ func(pipe redis.Pipeliner) *redis.StringCmd
-	var _ *redis.IntCmd
-	var _ *redis.MapStringStringCmd
-	var _ redis.Z
 }

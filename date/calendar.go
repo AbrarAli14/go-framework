@@ -174,13 +174,7 @@ func DiffInMonths(a, b time.Time) int {
 // datesBetween returns how many dates b's date is after a's, each in its
 // own location.
 func datesBetween(a, b time.Time) int {
-	civil := func(t time.Time) time.Time {
-		year, month, day := t.Date()
-
-		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	}
-
-	return int((civil(b).Unix() - civil(a).Unix()) / (24 * 60 * 60))
+	return int((Of(b).In(time.UTC).Unix() - Of(a).In(time.UTC).Unix()) / (24 * 60 * 60))
 }
 
 // clock returns the time of day on t's wall clock.

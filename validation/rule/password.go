@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -177,13 +178,7 @@ func (p PasswordRule) resolve(ctx context.Context) PasswordRule {
 }
 
 func hasLetter(s string) bool {
-	for _, r := range s {
-		if unicode.Is(unicode.L, r) {
-			return true
-		}
-	}
-
-	return false
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.L, r) })
 }
 
 func hasMixedCase(s string) bool {
@@ -207,21 +202,11 @@ func hasMixedCase(s string) bool {
 }
 
 func hasNumber(s string) bool {
-	for _, r := range s {
-		if unicode.Is(unicode.N, r) {
-			return true
-		}
-	}
-
-	return false
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.N, r) })
 }
 
 func hasSymbol(s string) bool {
-	for _, r := range s {
-		if unicode.Is(unicode.Z, r) || unicode.Is(unicode.S, r) || unicode.Is(unicode.P, r) {
-			return true
-		}
-	}
-
-	return false
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.Is(unicode.Z, r) || unicode.Is(unicode.S, r) || unicode.Is(unicode.P, r)
+	})
 }

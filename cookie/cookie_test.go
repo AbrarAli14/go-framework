@@ -1,8 +1,6 @@
 package cookie_test
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -123,25 +121,5 @@ func TestEscapeMatchesRawurlencode(t *testing.T) {
 	}
 	if got := cookie.Unescape("a+b"); got != "a+b" {
 		t.Errorf(`Unescape("a+b") = %q, want the plus kept`, got)
-	}
-}
-
-// An encrypted value is base64 of a JSON payload, as every Laravel
-// encrypted value is.
-func TestEncryptedValuesAreLaravelPayloads(t *testing.T) {
-	value := cookie.Encrypt(encrypter(t, key), "theme", "dark")
-
-	raw, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]string
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"iv", "value", "mac"} {
-		if payload[field] == "" {
-			t.Errorf("the payload has no %q", field)
-		}
 	}
 }

@@ -174,16 +174,33 @@ func (c *Connections) Add(name string, server config.RedisConnection) {
 // closing the client.
 func (c *Connections) Remove(name string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	delete(c.servers, name)
 	client, ok := c.clients[name]
+	delete(c.clients, name)
+	c.mu.Unlock()
 	if !ok {
 		return nil
 	}
-	delete(c.clients, name)
 
 	return client.Close()
+}
+
+// Close closes every active client in the registry along with any clients
+// replaced by [Connections.Add], and returns any close errors joined together.
+// Calling [Connections.Client] after Close creates a fresh client.
+func (c *Connections) Close() error {
+	c.mu.Lock()
+	clients := slices.Concat(slices.Collect(maps.Values(c.clients)), c.replaced)
+	clear(c.clients)
+	c.replaced = nil
+	c.mu.Unlock()
+
+	var errs []error
+	for _, client := range clients {
+		errs = append(errs, client.Close())
+	}
+
+	return errors.Join(errs...)
 }
 
 func sameServer(a, b config.RedisConnection) bool {
@@ -236,23 +253,6 @@ func client(ctx context.Context, function, name string) Client {
 	}
 
 	return client
-}
-
-// Close closes every active client in the registry along with any clients
-// replaced by [Connections.Add], and returns any close errors joined together.
-// Calling [Connections.Client] after Close creates a fresh client.
-func (c *Connections) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	var errs []error
-	for _, client := range slices.Concat(slices.Collect(maps.Values(c.clients)), c.replaced) {
-		errs = append(errs, client.Close())
-	}
-	clear(c.clients)
-	c.replaced = nil
-
-	return errors.Join(errs...)
 }
 
 // newClient returns a client for the server, or for the cluster that it

@@ -441,7 +441,7 @@ func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
 	}
 
 	// Without an ID there's no application, and an invalid setting keeps its
-	// default...
+	// default.
 	env = config.NewEnv(map[string]string{"REVERB_APP_KEY": "key"})
 	if apps := config.FromEnv(env).Reverb.Apps; apps != nil {
 		t.Errorf("Apps = %v, want none without REVERB_APP_ID", apps)

@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -36,18 +37,9 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
 
-		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		popular, err := model.Query[Post]().WhereEq("slug", "popular").First(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		draft, err := model.Query[Post]().WhereEq("slug", "draft").First(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		hello := find(t, conn, "hello")
+		popular := find(t, conn, "popular")
+		draft := find(t, conn, "draft")
 
 		t.Run("default columns infer field name for Unique and ID for Exists", func(t *testing.T) {
 			type form struct {
@@ -60,7 +52,6 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				rule.Field(&f.PostID, rule.Required, model.Exists[Post]()),
 			)
 
-			// Existing slug fails Unique; missing ID fails Exists.
 			f.Slug, f.PostID = "hello", 9999
 			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
@@ -73,7 +64,6 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				t.Fatalf("post_id errors = %v", got)
 			}
 
-			// Unused slug passes Unique; existing ID passes Exists.
 			f.Slug, f.PostID = "brand-new", hello.ID
 			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
@@ -313,7 +303,6 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				rule.Field(&f.ItemID, model.Exists[customKeyModel]()),
 			)
 
-			// Same row's code is ignored via item_id; item_id 7 exists.
 			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
@@ -322,7 +311,6 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				t.Fatalf("unexpected errors: %v", errs)
 			}
 
-			// Another row's code still fails; item_id 99 doesn't exist.
 			f.Code, f.ItemID = "BETA", 99
 			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
@@ -354,7 +342,7 @@ func TestModelRulePanics(t *testing.T) {
 			if r == nil {
 				t.Fatalf("expected panic containing %q, did not panic", want)
 			}
-			if got := toString(r); !strings.Contains(got, want) {
+			if got := fmt.Sprint(r); !strings.Contains(got, want) {
 				t.Fatalf("panic = %q, want substring %q", got, want)
 			}
 		}()
@@ -461,11 +449,7 @@ func TestModelUniqueAndExistsRejectHighBitUint64WithoutDBError(t *testing.T) {
 func TestDirectStructUniqueAndExistsValidateBoundValues(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-
-		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		hello := find(t, conn, "hello")
 
 		type form struct {
 			RuleUniqueID  int64  `json:"rule_unique_id"`
@@ -509,10 +493,7 @@ func TestDirectStructUniqueAndExistsValidateBoundValues(t *testing.T) {
 func TestUniqueIgnoreCaseAcrossDialects(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		hello := find(t, conn, "hello")
 
 		type form struct {
 			ModelSlug   string `json:"model_slug"`
@@ -550,15 +531,4 @@ func TestUniqueIgnoreCaseAcrossDialects(t *testing.T) {
 			t.Errorf("expected fresh_slug to pass, got %v", errs)
 		}
 	})
-}
-
-func toString(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case error:
-		return s.Error()
-	default:
-		return ""
-	}
 }

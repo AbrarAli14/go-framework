@@ -27,13 +27,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
-	"go.laravel.com/queue"
 )
 
 // Sender delivers validated SMS messages to a provider such as [Telnyx], logs
@@ -135,7 +135,7 @@ func New(options Options) (*Texter, error) {
 		name: cmp.Or(cfg.Sender, "log"),
 	}
 	if _, ok := senders[t.name]; !ok {
-		return t, fmt.Errorf("laravel: SMS_SENDER is set to %q, which isn't a sender: use one of %s", t.name, names(senders))
+		return nil, fmt.Errorf("laravel: SMS_SENDER is set to %q, which isn't a sender: use one of %s", t.name, names(senders))
 	}
 
 	return t, nil
@@ -241,15 +241,15 @@ func (t *Texter) Fake(sender Sender) bool {
 	return t.app.fake.Set(sender)
 }
 
-// sender returns the sender that t sends through: the fake, when there is
+// sender returns the sender that t sends through, or the fake when there is
 // one. It panics when there's no sender with t's name.
 func (t *Texter) sender() Sender {
 	sender, ok := t.app.senders[t.name]
-	if fake, faked := t.app.fake.Get(); faked && ok {
-		return fake
-	}
 	if !ok {
 		panic(fmt.Sprintf("sms: there's no sender named %q: use one of %s", t.name, names(t.app.senders)))
+	}
+	if fake, faked := t.app.fake.Get(); faked {
+		return fake
 	}
 
 	return sender
@@ -265,7 +265,7 @@ func (t *Texter) sender() Sender {
 // message. Send panics if ctx does not carry an application scope or if the
 // selected sender name is not registered.
 func (t *Texter) Send(ctx context.Context, text string) error {
-	return t.bind(ctx, "sms.Send").send(ctx, "", text)
+	return t.bind(ctx, "sms.Texter.Send").send(ctx, "", text)
 }
 
 // send checks the text and sends it now, with id as its idempotency key,
@@ -295,7 +295,7 @@ func (t *Texter) send(ctx context.Context, id, text string) error {
 // is not configured, or if pushing the job fails. Queue panics if ctx does not
 // carry an application scope or if the selected sender name is not registered.
 func (t *Texter) Queue(ctx context.Context, text string) error {
-	t = t.bind(ctx, "sms.Queue")
+	t = t.bind(ctx, "sms.Texter.Queue")
 	sender := t.sender()
 	message, err := t.message("", text)
 	if err != nil {
@@ -348,17 +348,16 @@ func (t *Texter) Deliver(ctx context.Context, sender string, encoded []byte) err
 // message checks the text for t's number, from the message's own sender
 // ID, else the sender's, else SMS_FROM. An empty id means a new one.
 func (t *Texter) message(id, text string) (Message, error) {
-	from := t.from
-	if from == "" {
-		from = t.app.config.From
-		if settings, ok := t.app.config.Senders[t.name]; ok && settings.From != "" {
-			from = settings.From
-		} else if t.name == "telnyx" && t.app.config.Telnyx.From != "" {
-			from = t.app.config.Telnyx.From
-		}
+	senderFrom := t.app.config.Senders[t.name].From
+	if t.name == "telnyx" {
+		senderFrom = cmp.Or(senderFrom, t.app.config.Telnyx.From)
+	}
+	from := cmp.Or(t.from, senderFrom, t.app.config.From)
+	if id == "" {
+		id = uuid.NewV7().String()
 	}
 
-	return check(Message{ID: cmp.Or(id, queue.NewID()), From: from, To: t.to, Text: text})
+	return check(Message{ID: id, From: from, To: t.to, Text: text})
 }
 
 func (t *Texter) deliver(ctx context.Context, name string, sender Sender, message Message) error {

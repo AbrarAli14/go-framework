@@ -28,10 +28,11 @@ type SecurityHeaders struct{}
 // response when those headers are not already present.
 func (SecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
-	for key, value := range map[string]string{"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"} {
-		if res.Header.Get(key) == "" {
-			res.Header.Set(key, value)
-		}
+	if res.Header.Get("X-Frame-Options") == "" {
+		res.Header.Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	if res.Header.Get("X-Content-Type-Options") == "" {
+		res.Header.Set("X-Content-Type-Options", "nosniff")
 	}
 
 	return res

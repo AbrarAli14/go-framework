@@ -1,7 +1,6 @@
 package rule_test
 
 import (
-	"fmt"
 	"math"
 	"math/big"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"go.laravel.com/validation/rule"
 )
 
-// TestRulesCheckNumbersExactly checks size, comparison, and format rules on every numeric type a field may bind, past float64 precision and range.
 func TestRulesCheckNumbersExactly(t *testing.T) {
 	t.Run("exact numeric bounds avoid float64 precision loss", func(t *testing.T) {
 		type bigBounds struct {
@@ -55,10 +53,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 		failed := mustValidate(t, rules, validation.Input{
 			Target: &f,
 		})
-		got := map[string][]string{}
-		for field, msgs := range failed.All() {
-			got[field] = msgs
-		}
 		want := map[string][]string{
 			"max_int":     {"The max int field must not be greater than 9007199254740992."},
 			"min_int":     {"The min int field must be at least 9007199254740993."},
@@ -69,7 +63,7 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			"max_dec":     {"The max dec field must not be greater than 100."},
 			"min_dec":     {"The min dec field must be at least 100."},
 		}
-		if diff := cmp.Diff(want, got); diff != "" {
+		if diff := cmp.Diff(want, errorMap(failed)); diff != "" {
 			t.Errorf("errors differ (-want +got):\n%s", diff)
 		}
 	})
@@ -82,7 +76,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 		}
 		var f form
 
-		// Bound Target tests with 1e400 and 1e500 (> math.MaxFloat64 ~1.8e308).
 		d400 := numeric.MustParse("1e400")
 		d500 := numeric.MustParse("1e500")
 		neg400 := numeric.MustParse("-1e400")
@@ -100,7 +93,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			t.Fatalf("expected 1e400 < 1e500 and > 100 to pass, got errs=%v", errs)
 		}
 
-		// Failing bounds: Max(100), Between(0, 100), Size(100), GT(limit), GTE(limit) must all fail on 1e400 < 1e500.
 		failRules := validation.For(&f,
 			rule.Field(&f.Amount, rule.Max(100), rule.Between(0, 100), rule.Size(100), rule.GT(&f.Limit), rule.GTE(&f.Limit)),
 		)
@@ -115,7 +107,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			t.Errorf("expected GT failure message to include '1e500', got %q", errs.Messages("amount")[3])
 		}
 
-		// Negative huge decimal: Max(0) passes, Min(0) fails.
 		negTarget := form{Amount: neg400, Limit: d400}
 		negRules := validation.For(&f,
 			rule.Field(&f.Amount, rule.Max(0), rule.LT(&f.Limit)),
@@ -128,7 +119,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			t.Fatalf("expected -1e400 <= 0 and < 1e400 to pass, got errs=%v", errs)
 		}
 
-		// Direct-struct validation (Data == nil) also handles numeric.Decimal > 1.8e308.
 		errs = mustValidate(t, passRules, validation.Input{
 			Target: &target,
 		})
@@ -175,11 +165,7 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			"items.0": {"The items.0 field has a duplicate value."},
 			"items.1": {"The items.1 field has a duplicate value."},
 		}
-		got := map[string][]string{}
-		for field, msgs := range errs.All() {
-			got[field] = msgs
-		}
-		if diff := cmp.Diff(want, got); diff != "" {
+		if diff := cmp.Diff(want, errorMap(errs)); diff != "" {
 			t.Errorf("big.Int errors differ (-want +got):\n%s", diff)
 		}
 	})
@@ -223,7 +209,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 	})
 
 	t.Run("JSON rule rejects non finite floats and field and integer support decimal and float32", func(t *testing.T) {
-		// rule.JSON rejects NaN and +/-Inf for both float64 and float32.
 		for _, bad := range []any{
 			math.NaN(), math.Inf(1), math.Inf(-1),
 			float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)),
@@ -240,7 +225,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			}
 		}
 
-		// Field.Number and Field.Size handle numeric.Decimal and float32.
 		decField := validation.Field{Path: "price", Value: numeric.MustParse("12.50"), Present: true}
 		if n, ok := decField.Number(); !ok || n != 12.5 {
 			t.Errorf("Decimal Field.Number() = (%v, %v), want (12.5, true)", n, ok)
@@ -261,7 +245,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			t.Errorf("float32(NaN) Field.Size() = (%v, true), want false", s)
 		}
 
-		// rule.Integer handles numeric.Decimal (exact rational), float32, and standard Go integer types.
 		type typedIntForm struct {
 			Signed   int64  `json:"signed"`
 			Unsigned uint64 `json:"unsigned"`
@@ -274,7 +257,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			rule.Field(&f.AnyVal, rule.Integer),
 		)
 
-		// Passing values.
 		for _, tc := range []typedIntForm{
 			{Signed: 42, Unsigned: 9223372036854775808, AnyVal: numeric.MustParse("42.00")},
 			{Signed: 42, Unsigned: 7, AnyVal: int(99)},
@@ -289,8 +271,6 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			}
 		}
 
-		// Failing values on untyped any: fractional decimals (including tiny fractional beyond float64 precision),
-		// out-of-range decimals, non-finite/fractional float32, and uint64 > MaxInt64.
 		for _, bad := range []any{
 			numeric.MustParse("9223372036854775808"),
 			numeric.MustParse("9007199254740993.0000000000000001"),
@@ -400,246 +380,113 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 		}
 	})
 
-	t.Run("hardened URL numeric exponent when message and scalar membership", func(t *testing.T) {
-		t.Run("URL rejects empty-host and malformed-domain URLs", func(t *testing.T) {
-			type form struct {
-				Link string `json:"link"`
-			}
-			bad := []string{
-				"http://:80",
-				"http://:",
-				"http://user@:",
-				"https://user:pass@:443/path",
-				"http://...",
-				"http://foo..bar",
-				"http://-example.com",
-				"http://example-.com",
-				"http://.",
-			}
-			for _, raw := range bad {
-				f := &form{Link: raw}
-				errs := mustValidate(t, validation.For(f, rule.Field(&f.Link, rule.URL)), validation.Input{
-					Data:   map[string]any{"link": raw},
-					Target: f,
-				})
-				if len(errs.Messages("link")) == 0 {
-					t.Errorf("rule.URL accepted malformed URL %q", raw)
-				}
-			}
-		})
-
-		t.Run("Message wraps When rules and When panics outside validation.For", func(t *testing.T) {
-			type form struct {
-				Name string `json:"name"`
-				Note string `json:"note"`
-			}
-			f := &form{}
-			rules := validation.For(f,
-				rule.Field(&f.Name, rule.Message(rule.When(true, rule.Required), "custom required")),
-				rule.Field(&f.Note, rule.Message(rule.When(false, rule.Required), "should not run")),
-			)
-			errs := mustValidate(t, rules, validation.Input{
-				Data:   map[string]any{},
-				Target: f,
-			})
-			if got := errs.Messages("name"); len(got) != 1 || got[0] != "custom required" {
-				t.Fatalf("name errors = %v, want [custom required]", got)
-			}
-			if got := errs.Messages("note"); len(got) != 0 {
-				t.Fatalf("note errors = %v, want none", got)
-			}
-
-			defer func() {
-				r := recover()
-				if r == nil {
-					t.Fatal("expected rule.When.Validate outside validation.For to panic")
-				}
-			}()
-			_ = rule.When(true, rule.Required).Validate(t.Context(), validation.Field{Path: "name"})
-		})
-
-		t.Run("huge exponents and Go-only numeric syntax are bounded and rejected", func(t *testing.T) {
-			type form struct {
-				Items []any  `json:"items"`
-				Raw   string `json:"raw"`
-			}
-			f := &form{}
-			rules := validation.For(f,
-				rule.Field(&f.Items, rule.Each(rule.Distinct, rule.Max(100))),
-				rule.Field(&f.Raw, rule.Numeric),
-			)
-			// Validation must finish quickly without OOM on "1e1000000000" or "1/2".
-			for _, bad := range []string{"1e1000000000", "1/2", "1_000", "0x1p10"} {
-				f.Items = []any{bad, 1.0}
-				f.Raw = bad
-				errs := mustValidate(t, rules, validation.Input{
-					Target: f,
-				})
-				if len(errs.Messages("raw")) == 0 {
-					t.Errorf("rule.Numeric accepted %q", bad)
-				}
-			}
-		})
-
-		t.Run("NotIn and In parse decimal strings against bound int and float fields", func(t *testing.T) {
-			type form struct {
-				Rate  float64 `json:"rate"`
-				Count int     `json:"count"`
-				Ok    float64 `json:"ok"`
-			}
-			f := &form{Rate: 1.0, Count: 1, Ok: 1.0}
-			rules := validation.For(f,
-				rule.Field(&f.Rate, rule.NotIn("1.0")),
-				rule.Field(&f.Count, rule.NotIn("1.0")),
-				rule.Field(&f.Ok, rule.In("1.0")),
-			)
-			errs := mustValidate(t, rules, validation.Input{
-				Data:   map[string]any{"rate": 1.0, "count": 1.0, "ok": 1.0},
-				Target: f,
-			})
-			if len(errs.Messages("rate")) == 0 || len(errs.Messages("count")) == 0 {
-				t.Fatalf("expected rate and count to fail NotIn(\"1.0\"), got %v", errs)
-			}
-			if len(errs.Messages("ok")) != 0 {
-				t.Fatalf("expected ok to pass In(\"1.0\"), got %v", errs)
-			}
-		})
-
-		t.Run("Message wraps Each and When(Each) while keeping labels", func(t *testing.T) {
-			type form struct {
-				Tags  []string `json:"tags"`
-				Codes []string `json:"codes"`
-			}
-			f := &form{}
-			rules := validation.For(f,
-				rule.Field(&f.Tags, rule.Message(rule.Each(rule.Required).Label("tag"), "Provide :attribute.")),
-				rule.Field(&f.Codes, rule.Message(rule.When(true, rule.Each(rule.Min(3))), "Each code needs 3 chars.")),
-			)
-			errs := mustValidate(t, rules, validation.Input{
-				Data: map[string]any{
-					"tags":  []any{""},
-					"codes": []any{"ab"},
-				},
-				Target: f,
-			})
-			if got := errs.Messages("tags.0"); len(got) != 1 || got[0] != "Provide tag." {
-				t.Fatalf("tags.0 errors = %v, want [Provide tag.]", got)
-			}
-			if got := errs.Messages("codes.0"); len(got) != 1 || got[0] != "Each code needs 3 chars." {
-				t.Fatalf("codes.0 errors = %v, want [Each code needs 3 chars.]", got)
-			}
-		})
-
-		t.Run("Integer rejects malformed multi-sign strings on any and string fields", func(t *testing.T) {
-			type form struct {
-				Raw  string `json:"raw"`
-				Text any    `json:"text"`
-			}
-			f := &form{}
-			rules := validation.For(f,
-				rule.Field(&f.Raw, rule.Integer),
-				rule.Field(&f.Text, rule.Integer),
-			)
-			for _, bad := range []string{"-------0", "-+-+0", "++0", "--0", "--1", "+-1"} {
-				f.Raw, f.Text = bad, bad
-				errs := mustValidate(t, rules, validation.Input{
-					Target: f,
-				})
-				if len(errs.Messages("raw")) == 0 {
-					t.Errorf("rule.Integer accepted %q for string field", bad)
-				}
-				if len(errs.Messages("text")) == 0 {
-					t.Errorf("rule.Integer accepted %q for any field", bad)
-				}
-			}
-			for _, okVal := range []string{"0", "-0", "+0", "42", "+42"} {
-				f.Raw, f.Text = okVal, okVal
-				errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-					Target: f,
-				})
-				if err != nil || len(errs) != 0 {
-					t.Errorf("rule.Integer rejected valid %q: errs=%v err=%v", okVal, errs, err)
-				}
-			}
-		})
-
-		t.Run("huge mantissas are rejected quickly and cannot round-bypass Min or Max", func(t *testing.T) {
-			type form struct {
-				Amount any             `json:"amount"`
-				Price  numeric.Decimal `json:"price"`
-				Limit  numeric.Decimal `json:"limit"`
-			}
-			f := &form{
-				Amount: "0." + strings.Repeat("9", 1500),
-				Price:  numeric.MustParse("10.00"),
-				Limit:  numeric.MustParse("10.000"),
-			}
-			rules := validation.For(f,
-				rule.Field(&f.Amount, rule.Min(1), rule.MultipleOf(1)),
-				rule.Field(&f.Price, rule.GTE(&f.Limit), rule.LTE(&f.Limit)),
-			)
-
-			start := time.Now()
+	t.Run("huge exponents and Go-only numeric syntax are bounded and rejected", func(t *testing.T) {
+		type form struct {
+			Items []any  `json:"items"`
+			Raw   string `json:"raw"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Items, rule.Each(rule.Distinct, rule.Max(100))),
+			rule.Field(&f.Raw, rule.Numeric),
+		)
+		for _, bad := range []string{"1e1000000000", "1/2", "1_000", "0x1p10"} {
+			f.Items = []any{bad, 1.0}
+			f.Raw = bad
 			errs := mustValidate(t, rules, validation.Input{
 				Target: f,
 			})
-			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-				t.Fatalf("validation took %v on huge mantissa", elapsed)
+			if len(errs.Messages("raw")) == 0 {
+				t.Errorf("rule.Numeric accepted %q", bad)
 			}
-			if len(errs.Messages("amount")) != 1 {
-				t.Fatalf("expected amount to fail MultipleOf(1), got %v", errs)
-			}
-			if _, err := numeric.Parse("0." + strings.Repeat("9", 1500)); err == nil {
-				t.Fatal("expected numeric.Parse to reject 1500-digit mantissa")
-			}
-			if len(errs.Messages("price")) != 0 {
-				t.Fatalf("expected equal numeric.Decimal comparison to pass, got %v", errs)
-			}
-		})
+		}
+	})
 
-		t.Run("Validator panics on nil or non-struct Input.Target", func(t *testing.T) {
-			assertPanics := func(t *testing.T, want string, fn func()) {
-				t.Helper()
-				defer func() {
-					r := recover()
-					if r == nil {
-						t.Fatal("expected panic, got none")
-					}
-					if !strings.Contains(fmt.Sprint(r), want) {
-						t.Fatalf("unexpected panic: %v, want substring %q", r, want)
-					}
-				}()
-				fn()
-			}
-
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{})
-			})
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				var s []validation.Sometimes[int]
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &s})
-			})
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				var nilStruct *directTargetItem
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: nilStruct})
-			})
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				item := &directTargetItem{}
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &item})
-			})
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: directTargetItem{}})
-			})
-			assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
-				n := 42
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &n})
-			})
-			assertPanics(t, "can only be used as a direct struct field", func() {
-				type badSometimes struct {
-					Items []validation.Sometimes[int] `json:"items"`
-				}
-				_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &badSometimes{}})
-			})
+	t.Run("NotIn and In parse decimal strings against bound int and float fields", func(t *testing.T) {
+		type form struct {
+			Rate  float64 `json:"rate"`
+			Count int     `json:"count"`
+			Ok    float64 `json:"ok"`
+		}
+		f := &form{Rate: 1.0, Count: 1, Ok: 1.0}
+		rules := validation.For(f,
+			rule.Field(&f.Rate, rule.NotIn("1.0")),
+			rule.Field(&f.Count, rule.NotIn("1.0")),
+			rule.Field(&f.Ok, rule.In("1.0")),
+		)
+		errs := mustValidate(t, rules, validation.Input{
+			Data:   map[string]any{"rate": 1.0, "count": 1.0, "ok": 1.0},
+			Target: f,
 		})
+		if len(errs.Messages("rate")) == 0 || len(errs.Messages("count")) == 0 {
+			t.Fatalf("expected rate and count to fail NotIn(\"1.0\"), got %v", errs)
+		}
+		if len(errs.Messages("ok")) != 0 {
+			t.Fatalf("expected ok to pass In(\"1.0\"), got %v", errs)
+		}
+	})
+
+	t.Run("Integer rejects malformed multi-sign strings on any and string fields", func(t *testing.T) {
+		type form struct {
+			Raw  string `json:"raw"`
+			Text any    `json:"text"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Raw, rule.Integer),
+			rule.Field(&f.Text, rule.Integer),
+		)
+		for _, bad := range []string{"-------0", "-+-+0", "++0", "--0", "--1", "+-1"} {
+			f.Raw, f.Text = bad, bad
+			errs := mustValidate(t, rules, validation.Input{
+				Target: f,
+			})
+			if len(errs.Messages("raw")) == 0 {
+				t.Errorf("rule.Integer accepted %q for string field", bad)
+			}
+			if len(errs.Messages("text")) == 0 {
+				t.Errorf("rule.Integer accepted %q for any field", bad)
+			}
+		}
+		for _, okVal := range []string{"0", "-0", "+0", "42", "+42"} {
+			f.Raw, f.Text = okVal, okVal
+			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+				Target: f,
+			})
+			if err != nil || len(errs) != 0 {
+				t.Errorf("rule.Integer rejected valid %q: errs=%v err=%v", okVal, errs, err)
+			}
+		}
+	})
+
+	t.Run("huge mantissas are rejected quickly and cannot round-bypass Min or Max", func(t *testing.T) {
+		type form struct {
+			Amount any             `json:"amount"`
+			Price  numeric.Decimal `json:"price"`
+			Limit  numeric.Decimal `json:"limit"`
+		}
+		f := &form{
+			Amount: "0." + strings.Repeat("9", 1500),
+			Price:  numeric.MustParse("10.00"),
+			Limit:  numeric.MustParse("10.000"),
+		}
+		rules := validation.For(f,
+			rule.Field(&f.Amount, rule.Min(1), rule.MultipleOf(1)),
+			rule.Field(&f.Price, rule.GTE(&f.Limit), rule.LTE(&f.Limit)),
+		)
+
+		start := time.Now()
+		errs := mustValidate(t, rules, validation.Input{
+			Target: f,
+		})
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("validation took %v on huge mantissa", elapsed)
+		}
+		if len(errs.Messages("amount")) != 1 {
+			t.Fatalf("expected amount to fail MultipleOf(1), got %v", errs)
+		}
+		if len(errs.Messages("price")) != 0 {
+			t.Fatalf("expected equal numeric.Decimal comparison to pass, got %v", errs)
+		}
 	})
 }

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
@@ -155,17 +157,13 @@ func TestTheDatabaseStoreEndsAUsersOtherSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		left := map[string]any{}
+		left := map[string]*int64{}
 		for _, row := range rows {
-			if row.UserID == nil {
-				left[row.ID] = nil
-			} else {
-				left[row.ID] = *row.UserID
-			}
+			left[row.ID] = row.UserID
 		}
-		want := map[string]any{current: int64(7), someoneElse: int64(8), guest: nil}
-		if len(left) != len(want) || left[current] != want[current] || left[someoneElse] != want[someoneElse] || left[guest] != nil {
-			t.Errorf("the table holds %v, want %v", left, want)
+		seven, eight := int64(7), int64(8)
+		if diff := cmp.Diff(map[string]*int64{current: &seven, someoneElse: &eight, guest: nil}, left); diff != "" {
+			t.Errorf("the sessions left (-want +got):\n%s", diff)
 		}
 	})
 }

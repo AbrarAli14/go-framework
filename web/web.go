@@ -153,29 +153,30 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 		answered := withinAnswerPool.Get().(chan *Response)
 		go runWithin(h, &frame.req, answered)
 
+		unavailable := func(cause error) *Response {
+			cancel(cause)
+			return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
+		}
+
 		var res *Response
 		select {
 		case res = <-answered:
-			withinAnswerPool.Put(answered)
 		case <-timer.C:
-			cancel(cause)
-			return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
+			return unavailable(cause)
 		case <-parent.Done():
 			if stopped := context.Cause(parent); stopped == ErrShutdown {
-				cancel(stopped)
-				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: stopped})
+				return unavailable(stopped)
 			}
 
 			// The visitor left, so wait for the handler's answer up to the
 			// timeout.
 			select {
 			case res = <-answered:
-				withinAnswerPool.Put(answered)
 			case <-timer.C:
-				cancel(cause)
-				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
+				return unavailable(cause)
 			}
 		}
+		withinAnswerPool.Put(answered)
 		if res.stream == nil {
 			cancel(nil)
 		} else {

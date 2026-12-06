@@ -19,12 +19,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -448,7 +448,7 @@ func TestPrivateChannelsNeedASignatureForThisSocket(t *testing.T) {
 	thief.send(map[string]any{"event": "pusher:subscribe", "data": map[string]any{"channel": "private-orders.1"}})
 	equalJSON(t, thief.receive()["data"], `{"code":4009,"message":"Connection is unauthorized"}`)
 	// A presence signature covers its member, so another member can't be
-	// claimed with it...
+	// claimed with it.
 	signed := owner.auth("presence-team.1", `{"user_id":1}`)
 	owner.send(map[string]any{"event": "pusher:subscribe", "data": map[string]any{
 		"channel": "presence-team.1", "auth": signed, "channel_data": `{"user_id":2}`,
@@ -492,7 +492,7 @@ func TestPresenceChannelsTrackMembersAcrossTheirTabs(t *testing.T) {
 	}
 
 	// Taylor's first tab leaving doesn't remove her while her second tab
-	// stays...
+	// stays.
 	first.writeFrame(true, opClose, nil)
 	first.closes()
 	jess.receivesNothing()
@@ -510,7 +510,7 @@ func TestWhispersReachOtherMembersWithTheSendersUserID(t *testing.T) {
 	taylor.send(map[string]any{"event": "client-typing", "channel": "presence-chat", "data": map[string]any{"name": "Taylor"}, "user_id": 2})
 	equalJSON(t, jess.receive(), `{"event":"client-typing","channel":"presence-chat","data":{"name":"Taylor"},"user_id":1}`)
 	taylor.receivesNothing()
-	// Echo sends a whisper's data as a JSON string...
+	// Echo sends a whisper's data as a JSON string.
 	taylor.send(map[string]any{"event": "client-typing", "channel": "presence-chat", "data": `{"typing":false}`})
 	equalJSON(t, jess.receive(), `{"event":"client-typing","channel":"presence-chat","data":{"typing":false},"user_id":1}`)
 
@@ -569,7 +569,7 @@ func TestRefusesUnknownKeysOriginsAndConnectionsOverTheLimit(t *testing.T) {
 	second, _ := server.dial("/app/key", http.Header{"Origin": {"https://chat.laravel.test"}})
 	equalJSON(t, second.receive()["data"], `{"code":4004,"message":"Application is over connection quota"}`)
 
-	// A closed connection makes room for another...
+	// A closed connection makes room for another.
 	first.conn.Close()
 	for attempt := 0; ; attempt++ {
 		third, _ := server.dial("/app/key", http.Header{"Origin": {"https://chat.laravel.test"}})
@@ -594,7 +594,7 @@ func TestTheAPIRejectsBadSignaturesAndInvalidEvents(t *testing.T) {
 	if status, _ := server.raw(http.MethodGet, "/apps/app/connections?"+stale.Encode(), nil); status != http.StatusUnauthorized {
 		t.Errorf("a stale signature answered %d, want 401", status)
 	}
-	// The signature covers the body...
+	// The signature covers the body.
 	query := signedQuery(http.MethodPost, "/apps/app/events", []byte(`{"name":"A"}`), time.Now().Unix())
 	if status, _ := server.raw(http.MethodPost, "/apps/app/events?"+query.Encode(), []byte(`{"name":"B"}`)); status != http.StatusUnauthorized {
 		t.Errorf("a changed body answered %d, want 401", status)
@@ -699,7 +699,7 @@ func TestPingsSilentConnectionsAndClosesThoseThatStaySilent(t *testing.T) {
 	server := start(t, func(app *config.ReverbApp) { app.PingInterval = 300 * time.Millisecond })
 	b := server.browser()
 
-	// Messages keep the connection alive past the interval...
+	// Messages keep the connection alive past the interval.
 	for range 3 {
 		time.Sleep(150 * time.Millisecond)
 		b.send(map[string]any{"event": "pusher:ping"})
@@ -712,7 +712,7 @@ func TestPingsSilentConnectionsAndClosesThoseThatStaySilent(t *testing.T) {
 	equalJSON(t, b.receive()["data"], `{"code":4201,"message":"Pong reply not received in time"}`)
 	b.closes()
 
-	// A browser that sends WebSocket pings is pinged the same way...
+	// A browser that sends WebSocket pings is pinged the same way.
 	control := server.browser()
 	control.writeFrame(true, opPing, []byte("hi"))
 	if opcode, payload, _ := control.readFrame(time.Second); opcode != opPong || string(payload) != "hi" {
@@ -751,7 +751,7 @@ func TestReadsFragmentedMessagesAndClosesOnProtocolErrors(t *testing.T) {
 	server := start(t, func(app *config.ReverbApp) { app.MaxMessageSize = 100 })
 	b := server.browser()
 
-	// A ping can arrive between a message's frames...
+	// A ping can arrive between a message's frames.
 	b.writeFrame(false, opText, []byte(`{"event":`))
 	b.writeFrame(true, opPing, nil)
 	b.writeFrame(true, opContinuation, []byte(`"pusher:ping"}`))
@@ -773,7 +773,7 @@ func TestReadsFragmentedMessagesAndClosesOnProtocolErrors(t *testing.T) {
 		t.Errorf("text that isn't UTF-8 closed with %d, want %d", code, closeInvalidData)
 	}
 
-	// Browsers must mask what they send...
+	// Browsers must mask what they send.
 	b = server.browser()
 	b.conn.Write([]byte{0x81, 0x02, '{', '}'})
 	if code := b.closes(); code != closeProtocolError {
@@ -820,7 +820,7 @@ func TestASlowConnectionIsDroppedWhenItsOutboxFills(t *testing.T) {
 	slow.subscribe("orders", nil)
 	fast.subscribe("orders", nil)
 
-	// The slow browser reads nothing while the fast one keeps up...
+	// The slow browser reads nothing while the fast one keeps up.
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
@@ -875,7 +875,7 @@ func TestALaggingConnectionReceivesEveryMessageInOrder(t *testing.T) {
 	lagging.subscribe("orders", nil)
 
 	// The browser reads nothing until every event is published, so the
-	// server's writes to it stop short, though its outbox doesn't fill...
+	// server's writes to it stop short, though its outbox doesn't fill.
 	const events = 600
 	for start := 0; start < events; start += 100 {
 		batch := make([]any, 100)
@@ -910,7 +910,7 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 				"channel": "presence-churn", "auth": b.auth("presence-churn", data), "channel_data": data,
 			}}
 			// Empty and refill the channel while the other members do the
-			// same...
+			// same.
 			for range rounds {
 				b.send(subscribe)
 				b.send(map[string]any{"event": "pusher:unsubscribe", "data": map[string]any{"channel": "presence-churn"}})
@@ -919,7 +919,7 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 
 			// The member list this subscription received, then each join and
 			// leave after it, must add up without a member arriving twice or
-			// leaving without having arrived...
+			// leaving without having arrived.
 			present := map[float64]bool{}
 			for subscriptions := 0; subscriptions <= rounds; {
 				message := b.receive()
@@ -960,12 +960,7 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 				}
 			}
 			if len(present) != members {
-				ids := make([]float64, 0, len(present))
-				for id := range present {
-					ids = append(ids, id)
-				}
-				sort.Float64s(ids)
-				t.Errorf("user %d's member list is %v, want all %d members", user, ids, members)
+				t.Errorf("user %d's member list is %v, want all %d members", user, slices.Sorted(maps.Keys(present)), members)
 			}
 		})
 	}
@@ -976,7 +971,7 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 		t.Errorf("the channel lists %d users, want %d", got, members)
 	}
 	// Every member is subscribed to the channel the application publishes
-	// to, rather than to one the server forgot as it emptied...
+	// to, rather than to one the server forgot as it emptied.
 	server.publish(map[string]any{"name": "Ping", "channel": "presence-churn", "data": "{}"})
 	for _, b := range browsers {
 		equalJSON(t, b.receive()["event"], `"Ping"`)
@@ -994,7 +989,7 @@ func TestALateLeaveFromAnEmptiedChannelKeepsItsReplacement(t *testing.T) {
 	second, _ := a.open(out)
 	second.subscribe(&message{kind: msgSubscribe, channel: "orders"})
 	// The first connection's leave finishes only now, after the channel came
-	// back...
+	// back.
 	a.leave(first.id, emptied)
 
 	a.publish("OrderShipped", []byte(`"OrderShipped"`), []byte(`"{}"`), []string{"orders"}, "")
@@ -1022,7 +1017,7 @@ func TestServesSecureWebSocketsWithTheConfiguredCertificate(t *testing.T) {
 	}
 	b.subscribe("orders", nil)
 
-	// The port speaks only TLS...
+	// The port speaks only TLS.
 	conn, _ := net.Dial("tcp", server.addr)
 	defer conn.Close()
 	io.WriteString(conn, "GET /up HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -1117,7 +1112,7 @@ func TestTheRateLimitWindowStartsWithItsFirstMessage(t *testing.T) {
 
 	// The connection stays quiet for most of a window before its first
 	// message, and its third comes after a window from the connection's
-	// opening would have ended...
+	// opening would have ended.
 	time.Sleep(400 * time.Millisecond)
 	ping()
 	ping()

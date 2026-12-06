@@ -142,7 +142,6 @@ type queuedListener interface {
 	queued() (job any, connection string)
 }
 
-// bind returns the event listeners that listeners make.
 func bind(listeners []Listener) []event.Listener {
 	bound := make([]event.Listener, len(listeners))
 	for i, l := range listeners {

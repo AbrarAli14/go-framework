@@ -436,3 +436,79 @@ func TestFreshOnPostgresDropsTypesRoutinesAndSequencesSoADumpLoadsAgain(t *testi
 		t.Error(err)
 	}
 }
+
+func TestFreshAndDropAllTablesOnPostgresKeepExtensionObjects(t *testing.T) {
+	if os.Getenv("LARAVEL_TEST_POSTGRES_URL") == "" {
+		t.Skip("no database URL is set")
+	}
+	dbURL := createDatabase(t, os.Getenv("LARAVEL_TEST_POSTGRES_URL"))
+	sep := "?"
+	if strings.Contains(dbURL, "?") {
+		sep = "&"
+	}
+	conn := open(t, dbURL+sep+"search_path=public,extra")
+	ctx := conn.Context(t.Context())
+
+	setup := func(t *testing.T) {
+		t.Helper()
+		for _, statement := range []string{
+			"create schema if not exists extra",
+			"create extension if not exists pg_buffercache",
+			"create table public.spatial_ref_sys (id int)",
+			"create table extra.notes (id int)",
+			"create table public.events (id int) partition by range (id)",
+			"create table public.events_2026 partition of public.events for values from (1) to (100)",
+			"create view public.user_ids as select id from public.spatial_ref_sys",
+			"create materialized view public.user_id_mv as select id from public.user_ids",
+			"create materialized view public.standalone_mv as select 1 as one",
+			"create materialized view public.buffercache_count as select count(*) as total from pg_buffercache",
+			"create or replace function public.add_ints(int, int) returns int language sql immutable as 'select $1 + $2'",
+			"drop aggregate if exists public.sum_ints(int)",
+			"create aggregate public.sum_ints(int) (sfunc = public.add_ints, stype = int, initcond = '0')",
+		} {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+
+	setup(t)
+	if err := conn.Schema().DropAllTables(ctx); err != nil {
+		t.Fatalf("DropAllTables: %v", err)
+	}
+	remainingRelations, err := conn.Select[int64](ctx, `select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname in ('public', 'extra')
+		and c.relname in ('spatial_ref_sys', 'notes', 'events', 'events_2026', 'user_ids', 'user_id_mv', 'standalone_mv', 'buffercache_count')`)
+	if err != nil || len(remainingRelations) != 1 || remainingRelations[0] != 0 {
+		t.Fatalf("after DropAllTables, remaining relations = %v (%v), want [0]", remainingRelations, err)
+	}
+	extViews, err := conn.Select[string](ctx, `select viewname from pg_views where schemaname = 'public' and viewname = 'pg_buffercache'`)
+	if err != nil || len(extViews) != 1 {
+		t.Fatalf("after DropAllTables, pg_buffercache views = %v (%v), want 1", extViews, err)
+	}
+	aggregates, err := conn.Select[int64](ctx, `select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		where n.nspname = 'public' and p.proname = 'sum_ints'`)
+	if err != nil || len(aggregates) != 1 || aggregates[0] != 1 {
+		t.Fatalf("after DropAllTables, sum_ints count = %v (%v), want [1]", aggregates, err)
+	}
+
+	setup(t)
+	migrator := db.Migrator{DB: conn, Migrations: []db.Migration{{Name: "2026_11_10_120000_create_users_table", Run: createTable("users")}}}
+	for range 2 {
+		if ran, err := migrator.Fresh(ctx); err != nil || ran != 1 {
+			t.Fatalf("Fresh ran %d (%v), want 1", ran, err)
+		}
+	}
+	remaining, err := conn.Select[int64](ctx, `select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname in ('public', 'extra')
+			and c.relname in ('spatial_ref_sys', 'notes', 'events', 'events_2026', 'user_ids', 'user_id_mv', 'standalone_mv', 'buffercache_count'))
+		+ (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+			where n.nspname = 'public' and p.proname in ('add_ints', 'sum_ints'))`)
+	if err != nil || len(remaining) != 1 || remaining[0] != 0 {
+		t.Fatalf("after Fresh, remaining user objects = %v (%v), want [0]", remaining, err)
+	}
+	extViews, err = conn.Select[string](ctx, `select viewname from pg_views where schemaname = 'public' and viewname = 'pg_buffercache'`)
+	if err != nil || len(extViews) != 1 {
+		t.Fatalf("after Fresh, pg_buffercache views = %v (%v), want 1", extViews, err)
+	}
+}

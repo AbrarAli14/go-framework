@@ -18,16 +18,7 @@ import (
 var (
 	// Numeric requires a finite number or a string that parses as one, useful
 	// for fields typed as string or any.
-	Numeric = Check{name: "numeric", passes: func(f validation.Field) bool {
-		if _, ok := decimalOf(f); ok {
-			return true
-		}
-		if _, ok := bigIntOf(f); ok {
-			return true
-		}
-		_, ok := f.Number()
-		return ok
-	}}
+	Numeric = Check{name: "numeric", passes: isNumeric}
 	// Integer requires a whole number that fits in an int64 (or uint64 for an
 	// unsigned field), or a string representation without leading zeros. For
 	// example, 42 and "-7" pass, while "042" fails.
@@ -51,14 +42,7 @@ var (
 		case uint64:
 			return unsigned || value <= math.MaxInt64
 		case numeric.Decimal:
-			rat, ok := scalar.ParseRat(value.String())
-			if !ok || !rat.IsInt() {
-				return false
-			}
-			if unsigned {
-				return rat.Sign() >= 0 && rat.Num().IsUint64()
-			}
-			return rat.Num().IsInt64()
+			return ratFitsInteger(value.String(), unsigned)
 		case big.Int:
 			return !unsigned || value.Sign() >= 0
 		case *big.Int:
@@ -241,26 +225,12 @@ func (c Check) checkSize(f validation.Field) bool {
 		if ok, handled := c.cmpFastNumber(f.Value); handled {
 			return ok
 		}
-		if dec, ok := decimalOf(f); ok {
-			val, ok := scalar.ParseRat(dec.String())
-			return ok && c.cmpRat(val)
-		}
-		if bi, ok := bigIntOf(f); ok {
-			return c.cmpRat(new(big.Rat).SetInt(bi))
-		}
-		size, ok := f.Size()
-		if !ok {
-			return false
-		}
-		val := exact(f, size)
-		return val != nil && c.cmpRat(val)
+		val, ok := fieldRat(f)
+		return ok && c.cmpRat(val)
 	}
 	size, ok := f.Size()
-	if !ok {
-		return false
-	}
 
-	return c.cmpFloat(size)
+	return ok && c.cmpFloat(size)
 }
 
 func (c Check) cmpFastNumber(val any) (bool, bool) {
@@ -291,79 +261,55 @@ func (c Check) cmpFastNumber(val any) (bool, bool) {
 }
 
 func (c Check) cmpInt64(v int64) (bool, bool) {
-	switch c.sizeOp {
-	case sizeOpMin:
-		d, ok := boundCmpInt64(v, c.boundA, c.boundAKind)
-		return d >= 0, ok
-	case sizeOpMax:
-		d, ok := boundCmpInt64(v, c.boundA, c.boundAKind)
-		return d <= 0, ok
-	case sizeOpEq:
-		d, ok := boundCmpInt64(v, c.boundA, c.boundAKind)
-		return d == 0, ok
-	case sizeOpBetween:
-		lo, ok1 := boundCmpInt64(v, c.boundA, c.boundAKind)
-		hi, ok2 := boundCmpInt64(v, c.boundB, c.boundBKind)
-		return lo >= 0 && hi <= 0, ok1 && ok2
-	}
-
-	return false, false
+	return c.within(func(raw uint64, kind numBoundKind) (int, bool) { return boundCmpInt64(v, raw, kind) })
 }
 
 func (c Check) cmpUint64(v uint64) (bool, bool) {
-	switch c.sizeOp {
-	case sizeOpMin:
-		d, ok := boundCmpUint64(v, c.boundA, c.boundAKind)
-		return d >= 0, ok
-	case sizeOpMax:
-		d, ok := boundCmpUint64(v, c.boundA, c.boundAKind)
-		return d <= 0, ok
-	case sizeOpEq:
-		d, ok := boundCmpUint64(v, c.boundA, c.boundAKind)
-		return d == 0, ok
-	case sizeOpBetween:
-		lo, ok1 := boundCmpUint64(v, c.boundA, c.boundAKind)
-		hi, ok2 := boundCmpUint64(v, c.boundB, c.boundBKind)
-		return lo >= 0 && hi <= 0, ok1 && ok2
-	}
-
-	return false, false
+	return c.within(func(raw uint64, kind numBoundKind) (int, bool) { return boundCmpUint64(v, raw, kind) })
 }
 
 func (c Check) cmpFloat(size float64) bool {
-	a := boundFloat64(c.boundA, c.boundAKind)
-	switch c.sizeOp {
-	case sizeOpMin:
-		return size >= a
-	case sizeOpMax:
-		return size <= a
-	case sizeOpEq:
-		return size == a
-	case sizeOpBetween:
-		return size >= a && size <= boundFloat64(c.boundB, c.boundBKind)
-	}
+	ok, handled := c.within(func(raw uint64, kind numBoundKind) (int, bool) {
+		limit := boundFloat64(raw, kind)
+		if math.IsNaN(limit) {
+			return 0, false
+		}
+		return cmp.Compare(size, limit), true
+	})
 
-	return false
+	return ok && handled
 }
 
 func (c Check) cmpRat(size *big.Rat) bool {
+	ok, handled := c.within(func(raw uint64, kind numBoundKind) (int, bool) {
+		limit := numBoundRat(raw, kind)
+		if limit == nil {
+			return 0, false
+		}
+		return size.Cmp(limit), true
+	})
+
+	return ok && handled
+}
+
+// within reports whether a value lies within c's bounds, given order, which
+// compares the value with one bound. It also reports whether order could
+// compare the value with every bound.
+func (c Check) within(order func(raw uint64, kind numBoundKind) (int, bool)) (bool, bool) {
+	a, ok := order(c.boundA, c.boundAKind)
 	switch c.sizeOp {
 	case sizeOpMin:
-		limit := numBoundRat(c.boundA, c.boundAKind)
-		return limit != nil && size.Cmp(limit) >= 0
+		return a >= 0, ok
 	case sizeOpMax:
-		limit := numBoundRat(c.boundA, c.boundAKind)
-		return limit != nil && size.Cmp(limit) <= 0
+		return a <= 0, ok
 	case sizeOpEq:
-		want := numBoundRat(c.boundA, c.boundAKind)
-		return want != nil && size.Cmp(want) == 0
+		return a == 0, ok
 	case sizeOpBetween:
-		low := numBoundRat(c.boundA, c.boundAKind)
-		high := numBoundRat(c.boundB, c.boundBKind)
-		return low != nil && high != nil && size.Cmp(low) >= 0 && size.Cmp(high) <= 0
+		b, okB := order(c.boundB, c.boundBKind)
+		return a >= 0 && b <= 0, ok && okB
 	}
 
-	return false
+	return false, false
 }
 
 func (c Check) sizeReplace() map[string]string {
@@ -452,12 +398,8 @@ func decimal(places string, min, max int) Check {
 	return Check{
 		name: "decimal",
 		passes: func(f validation.Field) bool {
-			if _, ok := decimalOf(f); !ok {
-				if _, ok := bigIntOf(f); !ok {
-					if _, ok := f.Number(); !ok {
-						return false
-					}
-				}
+			if !isNumeric(f) {
+				return false
 			}
 			match := decimalPlaces.FindStringSubmatch(f.NumberText())
 			return match != nil && len(match[1]) >= min && len(match[1]) <= max
@@ -470,7 +412,8 @@ func decimal(places string, min, max int) Check {
 // arithmetic, so 0.3 passes MultipleOf(0.1) and 9007199254740993 fails
 // MultipleOf(2).
 func MultipleOf[T Number](n T) Check {
-	step, text := exactNumber(n)
+	raw, kind := packNumBound(n)
+	step, text := numBoundRat(raw, kind), boundText(raw, kind)
 
 	return Check{
 		name: "multiple_of",
@@ -478,15 +421,8 @@ func MultipleOf[T Number](n T) Check {
 			if step == nil || step.Sign() == 0 {
 				return false
 			}
-			var val *big.Rat
-			if dec, ok := decimalOf(f); ok {
-				val, _ = scalar.ParseRat(dec.String())
-			} else if bi, ok := bigIntOf(f); ok {
-				val = new(big.Rat).SetInt(bi)
-			} else if value, ok := f.Number(); ok {
-				val = exact(f, value)
-			}
-			return val != nil && new(big.Rat).Quo(val, step).IsInt()
+			val, ok := fieldRat(f)
+			return ok && new(big.Rat).Quo(val, step).IsInt()
 		},
 		replace: fixed(map[string]string{"value": text}),
 	}
@@ -498,44 +434,37 @@ func MultipleOf[T Number](n T) Check {
 // bound element values so form strings such as "1" or "on" match 1 or true.
 // On untyped fields (such as []any), values are matched as sent by the request.
 func Contains[T Scalar](values ...T) Check {
-	targets := scalarTargets(values)
-	wanted := texts(values)
-
-	return Check{name: "contains", passes: func(f validation.Field) bool {
-		if !isList(f) {
-			return false
-		}
-		items := f.Items()
-		for _, target := range targets {
-			if !slices.ContainsFunc(items, func(item validation.Field) bool {
-				return matchesScalar(item, target, false)
-			}) {
-				return false
-			}
-		}
-		return true
-	}, replace: fixed(map[string]string{"values": joined(wanted)})}
+	return contains("contains", values, true)
 }
 
 // DoesntContain requires a list or map field to contain none of values.
 func DoesntContain[T Scalar](values ...T) Check {
-	targets := scalarTargets(values)
-	forbidden := texts(values)
+	return contains("doesnt_contain", values, false)
+}
 
-	return Check{name: "doesnt_contain", passes: func(f validation.Field) bool {
-		if !isList(f) {
-			return false
-		}
-		items := f.Items()
-		for _, target := range targets {
-			if slices.ContainsFunc(items, func(item validation.Field) bool {
-				return matchesScalar(item, target, false)
-			}) {
+func contains[T Scalar](name string, values []T, want bool) Check {
+	targets := scalarTargets(values)
+	wanted := targetTexts(targets)
+
+	return Check{
+		name: name,
+		passes: func(f validation.Field) bool {
+			if !isList(f) {
 				return false
 			}
-		}
-		return true
-	}, replace: fixed(map[string]string{"values": joined(forbidden)})}
+			items := f.Items()
+			for _, target := range targets {
+				found := slices.ContainsFunc(items, func(item validation.Field) bool {
+					return matchesScalar(item, target, false)
+				})
+				if found != want {
+					return false
+				}
+			}
+			return true
+		},
+		replace: fixed(map[string]string{"values": strings.Join(wanted, ", ")}),
+	}
 }
 
 // AllowedKeys requires every key in a map or object field to appear in keys,
@@ -555,7 +484,7 @@ func AllowedKeys(keys ...string) Check {
 		replace: func(f validation.Field) map[string]string {
 			submitted, _ := keysOf(f)
 			unexpected := slices.DeleteFunc(submitted, func(key string) bool { return slices.Contains(keys, key) })
-			return map[string]string{"values": joined(keys), "unexpected": joined(unexpected)}
+			return map[string]string{"values": strings.Join(keys, ", "), "unexpected": strings.Join(unexpected, ", ")}
 		},
 	}
 }
@@ -570,11 +499,10 @@ func RequiredKeys(keys ...string) Check {
 			submitted, ok := keysOf(f)
 			return ok && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(submitted, key) })
 		},
-		replace: fixed(map[string]string{"values": joined(keys)}),
+		replace: fixed(map[string]string{"values": strings.Join(keys, ", ")}),
 	}
 }
 
-// keysOf returns the keys of a map or object field, or of a list's indexes.
 func keysOf(f validation.Field) ([]string, bool) {
 	if !isList(f) {
 		return nil, false
@@ -621,19 +549,36 @@ func bigIntOf(f validation.Field) (*big.Int, bool) {
 	return nil, false
 }
 
+func isNumeric(f validation.Field) bool {
+	if _, ok := decimalOf(f); ok {
+		return true
+	}
+	if _, ok := bigIntOf(f); ok {
+		return true
+	}
+	_, ok := f.Number()
+
+	return ok
+}
+
+func ratFitsInteger(text string, unsigned bool) bool {
+	rat, ok := scalar.ParseRat(text)
+	if !ok || !rat.IsInt() {
+		return false
+	}
+	if unsigned {
+		return rat.Sign() >= 0 && rat.Num().IsUint64()
+	}
+
+	return rat.Num().IsInt64()
+}
+
 func isFloatInteger(f validation.Field, v float64, unsigned bool) bool {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return false
 	}
 	if text := f.NumberText(); text != "" {
-		rat, ok := scalar.ParseRat(text)
-		if !ok || !rat.IsInt() {
-			return false
-		}
-		if unsigned {
-			return rat.Sign() >= 0 && rat.Num().IsUint64()
-		}
-		return rat.Num().IsInt64()
+		return ratFitsInteger(text, unsigned)
 	}
 	if v != math.Trunc(v) {
 		return false
@@ -669,23 +614,6 @@ func isStringInteger(value string, unsigned bool) bool {
 	return err == nil
 }
 
-func exactNumber[T Number](n T) (*big.Rat, string) {
-	v := reflect.ValueOf(n)
-	switch {
-	case v.CanInt():
-		i := v.Int()
-		return new(big.Rat).SetInt64(i), strconv.FormatInt(i, 10)
-	case v.CanUint():
-		u := v.Uint()
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(u)), strconv.FormatUint(u, 10)
-	default:
-		f := v.Float()
-		text := strconv.FormatFloat(f, 'f', -1, v.Type().Bits())
-		rat, _ := scalar.ParseRat(strconv.FormatFloat(f, 'g', -1, v.Type().Bits()))
-		return rat, text
-	}
-}
-
 func compared(name string, other any, passes func(size, limit float64) bool) Check {
 	return Check{
 		name:     name,
@@ -696,27 +624,14 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 				return false
 			}
 			if f.Kind() == validation.Number {
-				da, okA := decimalOf(f)
-				db, okB := decimalOf(o)
-				if okA && okB {
-					return passes(float64(da.Cmp(db)), 0)
+				if da, okA := decimalOf(f); okA {
+					if db, okB := decimalOf(o); okB {
+						return passes(float64(da.Cmp(db)), 0)
+					}
 				}
-				var a, b *big.Rat
-				if okA {
-					a, _ = scalar.ParseRat(da.String())
-				} else if bi, ok := bigIntOf(f); ok {
-					a = new(big.Rat).SetInt(bi)
-				} else if size, ok := f.Number(); ok {
-					a = exact(f, size)
-				}
-				if okB {
-					b, _ = scalar.ParseRat(db.String())
-				} else if bi, ok := bigIntOf(o); ok {
-					b = new(big.Rat).SetInt(bi)
-				} else if limit, ok := o.Number(); ok {
-					b = exact(o, limit)
-				}
-				return a != nil && b != nil && passes(float64(a.Cmp(b)), 0)
+				a, okA := fieldRat(f)
+				b, okB := fieldRat(o)
+				return okA && okB && passes(float64(a.Cmp(b)), 0)
 			}
 			size, ok := f.Size()
 			limit, otherOK := o.Size()
@@ -738,103 +653,64 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 				if o.Kind() == validation.Number {
 					return map[string]string{"value": strings.TrimSpace(o.NumberText())}
 				}
-				return map[string]string{"value": format(limit)}
+				return map[string]string{"value": strconv.FormatFloat(limit, 'f', -1, 64)}
 			}
 			return map[string]string{"value": o.Label()}
 		},
 	}
 }
 
-// exact reads a field's number as a bounded rational. For bound float32 and
+// fieldRat reads a field's number as a bounded rational. For bound float32 and
 // float64 fields, it uses the rounded float value actually bound to the field
 // so inputs that round to the limit (such as 0.99999999999999999 into float64
 // or 1e-50 into float32) cannot bypass LT/GT/Max/Min/Between/Size.
-func exact(f validation.Field, number float64) *big.Rat {
+func fieldRat(f validation.Field) (*big.Rat, bool) {
 	if bound, ok := f.Bound(); ok {
 		switch v := bound.(type) {
 		case numeric.Decimal:
-			rat, _ := scalar.ParseRat(v.String())
-			return rat
+			return scalar.ParseRat(v.String())
 		case big.Int:
-			return new(big.Rat).SetInt(&v)
+			return new(big.Rat).SetInt(&v), true
 		case *big.Int:
-			if v != nil {
-				return new(big.Rat).SetInt(v)
+			if v == nil {
+				return nil, false
 			}
-			return nil
+			return new(big.Rat).SetInt(v), true
 		}
 		rv := reflect.ValueOf(bound)
-		switch {
-		case rv.CanFloat():
-			fv := rv.Float()
-			if math.IsNaN(fv) || math.IsInf(fv, 0) {
-				return nil
-			}
-			rat, _ := scalar.ParseRat(strconv.FormatFloat(fv, 'g', -1, rv.Type().Bits()))
-			return rat
-		case rv.CanInt():
-			return new(big.Rat).SetInt64(rv.Int())
-		case rv.CanUint():
-			return new(big.Rat).SetInt(new(big.Int).SetUint64(rv.Uint()))
+		if rv.CanInt() || rv.CanUint() || rv.CanFloat() {
+			rat := boundRat(rv)
+			return rat, rat != nil
 		}
 	}
 
 	switch value := f.Value.(type) {
-	case int:
-		return new(big.Rat).SetInt64(int64(value))
-	case int8:
-		return new(big.Rat).SetInt64(int64(value))
-	case int16:
-		return new(big.Rat).SetInt64(int64(value))
-	case int32:
-		return new(big.Rat).SetInt64(int64(value))
-	case int64:
-		return new(big.Rat).SetInt64(value)
-	case uint:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
-	case uint8:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
-	case uint16:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
-	case uint32:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
-	case uint64:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(value))
+	case nil:
+		return nil, false
 	case numeric.Decimal:
-		rat, _ := scalar.ParseRat(value.String())
-		return rat
+		return scalar.ParseRat(value.String())
 	case big.Int:
-		return new(big.Rat).SetInt(&value)
+		return new(big.Rat).SetInt(&value), true
 	case *big.Int:
-		if value != nil {
-			return new(big.Rat).SetInt(value)
+		if value == nil {
+			return nil, false
 		}
-		return nil
-	case float32:
-		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
-			return nil
+		return new(big.Rat).SetInt(value), true
+	case float64:
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return nil, false
 		}
-		rat, _ := scalar.ParseRat(strconv.FormatFloat(float64(value), 'g', -1, 32))
-		return rat
-	case string, float64:
-		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
-			return rat
-		}
-		return nil
+		return scalar.ParseRat(f.NumberText())
 	}
-	if rv := reflect.ValueOf(f.Value); rv.IsValid() && rv.Kind() == reflect.String {
-		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
-			return rat
+	if text, ok := stringValue(f.Value); ok {
+		if _, ok := scalar.ParseFloat(text); !ok {
+			return nil, false
 		}
-		return nil
+		return scalar.ParseRat(f.NumberText())
 	}
+	rat := boundRat(reflect.ValueOf(f.Value))
 
-	if math.IsNaN(number) || math.IsInf(number, 0) {
-		return nil
-	}
-	rat, _ := scalar.ParseRat(strconv.FormatFloat(number, 'g', -1, 64))
-
-	return rat
+	return rat, rat != nil
 }
 
 func isUnsignedKind(k reflect.Kind) bool {
@@ -846,11 +722,6 @@ func isUnsignedKind(k reflect.Kind) bool {
 	return false
 }
 
-func joined(values []string) string {
-	return strings.Join(values, ", ")
-}
-
-// isList reports whether the field holds a slice, array, or map value.
 func isList(f validation.Field) bool {
 	if f.Value == nil {
 		return false

@@ -13,11 +13,9 @@ import (
 )
 
 const (
-	// resetLifetime is how long a password reset token works.
 	resetLifetime = time.Hour
-	// resendWindow is how long a user waits before asking for another link.
-	resendWindow = time.Minute
-	invalidReset = "This password reset token is invalid."
+	resendWindow  = time.Minute
+	invalidReset  = "This password reset token is invalid."
 )
 
 // resetEntry is what the cache keeps of a user's reset token: a signature of
@@ -185,8 +183,6 @@ func ResetPassword[U any](r *web.Request, email, token, password string) (*U, er
 	return fresh, nil
 }
 
-// validReset returns the user the email and token belong to, with the
-// cache's entry for the token, or nil.
 func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, resetEntry, error) {
 	user, err := a.users.FindForLogin(ctx, email)
 	if err != nil || user == nil {

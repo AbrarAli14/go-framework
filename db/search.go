@@ -12,7 +12,7 @@ import (
 //
 //	search := db.FullText{Columns: []string{"title", "body"}, Terms: "query builder"}
 //
-//	err := db.Table("articles").WhereFullText(search).OrderByRelevance(search).Limit(10).Get(ctx, &articles)
+//	articles, err := db.Table("articles").WhereFullText(search).OrderByRelevance(search).Limit(10).Get[Article](ctx)
 //
 // Full-text search runs on PostgreSQL, MySQL, and MariaDB over columns covered
 // by a full-text index on the exact same columns (see [Blueprint.FullText]).
@@ -82,8 +82,15 @@ func (d Dialect) search(search FullText, relevance bool) (string, error) {
 
 	switch d {
 	case Postgres:
-		function := map[SearchMode]string{NaturalLanguage: "plainto_tsquery", Phrase: "phraseto_tsquery", WebSearch: "websearch_to_tsquery"}[search.Mode]
-		if function == "" {
+		var function string
+		switch search.Mode {
+		case NaturalLanguage:
+			function = "plainto_tsquery"
+		case Phrase:
+			function = "phraseto_tsquery"
+		case WebSearch:
+			function = "websearch_to_tsquery"
+		default:
 			return "", modeError(search.Mode, d)
 		}
 		language, err := searchLanguage(search.Language)
@@ -98,16 +105,19 @@ func (d Dialect) search(search FullText, relevance bool) (string, error) {
 
 		return "(" + vector + ") @@ " + query, nil
 	case MySQL, MariaDB:
-		mode := map[SearchMode]string{NaturalLanguage: " in natural language mode", Boolean: " in boolean mode", Expanded: " in natural language mode with query expansion"}[search.Mode]
-		if mode == "" {
+		var mode string
+		switch search.Mode {
+		case NaturalLanguage:
+			mode = " in natural language mode"
+		case Boolean:
+			mode = " in boolean mode"
+		case Expanded:
+			mode = " in natural language mode with query expansion"
+		default:
 			return "", modeError(search.Mode, d)
 		}
-		columns := make([]string, len(search.Columns))
-		for i, column := range search.Columns {
-			columns[i] = d.Quote(column)
-		}
 
-		return "match (" + strings.Join(columns, ", ") + ") against (?" + mode + ")", nil
+		return "match (" + quoteAll(d, search.Columns) + ") against (?" + mode + ")", nil
 	}
 
 	return "", errors.New("db: full-text search runs on PostgreSQL, MySQL, and MariaDB, not SQLite")

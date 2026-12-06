@@ -21,3 +21,14 @@ func SyncJobOf(ctx context.Context, model string, key any) (any, string) {
 func UseEngine(ctx context.Context, engine Engine) {
 	from(ctx, "UseEngine").engine = engine
 }
+
+// DatabaseSQL returns the SQL and arguments of the database engine's query
+// for b.
+func DatabaseSQL[T any](ctx context.Context, b *Builder[T]) (string, []any, error) {
+	_, ix, _, err := b.prepare(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return b.database(ctx, ix).ToSQL(ctx)
+}

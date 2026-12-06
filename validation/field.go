@@ -437,64 +437,40 @@ func (f Field) Items() []Field {
 	if basePtr == "" && len(baseSegs) > 0 {
 		basePtr = pointerOf(baseSegs)
 	}
+	item := func(key string) Field {
+		return Field{
+			Path:       f.Path + "." + key,
+			segments:   append(baseSegs[:len(baseSegs):len(baseSegs)], key),
+			pointer:    basePtr.AppendToken(key),
+			relPattern: f.relPattern + ".*",
+			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+			base:       f.base,
+			typ:        place.typ,
+			run:        f.run,
+		}
+	}
 
 	if f.run != nil && f.run.hasData {
 		dataNode, dataPresent := lookupSegments(f.run.data, baseSegs)
 		if dataPresent && dataNode != nil && !isBlank(dataNode) {
-			keys := keysOf(dataNode)
-			if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(dataNode) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
-				keys = arrayKeys(keys, f.typ.Len())
-			}
+			keys := f.arraySlots(dataNode, keysOf(dataNode))
 			curTarget, _ := unwrapTarget(f.run.targetValueAt(baseSegs))
 			items := make([]Field, len(keys))
 			for i, key := range keys {
 				childData, present := childOf(dataNode, key)
-				childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-				childPtr := basePtr.AppendToken(key)
-				var childTarget reflect.Value
-				if curTarget.IsValid() && (curTarget.Kind() == reflect.Slice || curTarget.Kind() == reflect.Array) && i < curTarget.Len() && len(keys) == curTarget.Len() {
-					childTarget = curTarget.Index(i)
-				} else {
-					childTarget = targetChild(curTarget, dataNode, key)
-				}
-				value, itemPresent, _ := f.run.leafValue(childPtr, childData, childTarget, present, false)
-				items[i] = Field{
-					Path:       f.Path + "." + key,
-					Value:      value,
-					Present:    itemPresent,
-					segments:   childSegs,
-					pointer:    childPtr,
-					relPattern: f.relPattern + ".*",
-					stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-					base:       f.base,
-					typ:        place.typ,
-					run:        f.run,
-				}
+				items[i] = item(key)
+				items[i].Value, items[i].Present, _ = f.run.leafValue(items[i].pointer, childData, itemTarget(curTarget, dataNode, keys, i), present, false)
 			}
 			return items
 		}
 	}
 
 	if keys := keysOf(f.Value); keys != nil || isListNode(f.Value) {
-		if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(f.Value) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
-			keys = arrayKeys(keys, f.typ.Len())
-		}
+		keys = f.arraySlots(f.Value, keys)
 		items := make([]Field, len(keys))
 		for i, key := range keys {
-			value, present := childOf(f.Value, key)
-			childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-			items[i] = Field{
-				Path:       f.Path + "." + key,
-				Value:      value,
-				Present:    present,
-				segments:   childSegs,
-				pointer:    basePtr.AppendToken(key),
-				relPattern: f.relPattern + ".*",
-				stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-				base:       f.base,
-				typ:        place.typ,
-				run:        f.run,
-			}
+			items[i] = item(key)
+			items[i].Value, items[i].Present = childOf(f.Value, key)
 		}
 		return items
 	}
@@ -509,29 +485,25 @@ func (f Field) Items() []Field {
 	}
 	items := make([]Field, len(keys))
 	for i, key := range keys {
-		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
-		childVal := targetChild(rv, nil, key)
-		cur, absentSometimes := unwrapTarget(childVal)
-		var value any
-		present := !absentSometimes
+		cur, absentSometimes := unwrapTarget(targetChild(rv, nil, key))
+		items[i] = item(key)
+		items[i].Present = !absentSometimes
 		if !absentSometimes && cur.IsValid() {
-			value = directTargetValue(cur)
-		}
-		items[i] = Field{
-			Path:       f.Path + "." + key,
-			Value:      value,
-			Present:    present,
-			segments:   childSegs,
-			pointer:    basePtr.AppendToken(key),
-			relPattern: f.relPattern + ".*",
-			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
-			base:       f.base,
-			typ:        place.typ,
-			run:        f.run,
+			items[i].Value = directTargetValue(cur)
 		}
 	}
 
 	return items
+}
+
+// arraySlots returns keys followed by the keys of a fixed-size array field's
+// unsubmitted slots, when node is a list or index map shorter than the array.
+func (f Field) arraySlots(node any, keys []string) []string {
+	if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(node) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
+		return arrayKeys(keys, f.typ.Len())
+	}
+
+	return keys
 }
 
 // Other looks up a sibling field relative to the struct whose Rules method is
@@ -1079,7 +1051,7 @@ func (f Field) Label() string {
 		return text
 	}
 	if indexVal, posVal, ok := f.positionValues(); ok {
-		return replacePositions(text, indexVal, posVal)
+		return replaceMessage(text, "", false, indexVal, posVal, true, nil)
 	}
 
 	return text

@@ -360,8 +360,8 @@ func serverFromEnv(env *Env, cloud bool) Server {
 		host = "::"
 		// PORT is Cloud's to set, not the application's, so an invalid one
 		// keeps the default instead of stopping the application.
-		if cloud, err := parsePort(env.String("PORT", "")); err == nil {
-			port = cloud
+		if cloudPort, err := parsePort(env.String("PORT", "")); err == nil {
+			port = cloudPort
 		}
 	}
 

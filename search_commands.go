@@ -2,23 +2,11 @@ package laravel
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"strings"
 
 	"go.laravel.com/console"
 )
-
-func searchCommandError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if trimmed, ok := strings.CutPrefix(err.Error(), "search: "); ok {
-		return errors.New(trimmed)
-	}
-
-	return err
-}
 
 type searchImportCommand struct {
 	app   *App
@@ -87,18 +75,6 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 	return nil
 }
 
-// nothingToDo is what search:import, search:flush, search:index, and
-// search:delete-index print on an engine that keeps no indexes.
-const nothingToDo = "The `%s` engine keeps no indexes, so there's nothing to do."
-
-func rows(n int) string {
-	if n == 1 {
-		return "row"
-	}
-
-	return "rows"
-}
-
 type searchIndexCommand struct{ app *App }
 
 func (*searchIndexCommand) Name() string { return "search:index" }
@@ -150,3 +126,38 @@ func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console
 
 	return nil
 }
+
+// nothingToDo is what search:import, search:flush, search:index, and
+// search:delete-index print on an engine that keeps no indexes.
+const nothingToDo = "The `%s` engine keeps no indexes, so there's nothing to do."
+
+func rows(n int) string {
+	if n == 1 {
+		return "row"
+	}
+
+	return "rows"
+}
+
+// searchCommandError drops the "search: " prefix, which repeats the command's
+// name, from the message the console prints, and keeps err for errors.Is and
+// errors.As.
+func searchCommandError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if trimmed, ok := strings.CutPrefix(err.Error(), "search: "); ok {
+		return &commandError{message: trimmed, err: err}
+	}
+
+	return err
+}
+
+type commandError struct {
+	message string
+	err     error
+}
+
+func (e *commandError) Error() string { return e.message }
+
+func (e *commandError) Unwrap() error { return e.err }

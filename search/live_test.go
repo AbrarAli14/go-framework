@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"os"
-	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +52,13 @@ var liveEngines = []struct {
 	}, func(cfg *config.Config) search.Engine { return turbopuffer.New(cfg.Search.Turbopuffer) }, false},
 }
 
+func randomPrefix() string {
+	random := make([]byte, 4)
+	_, _ = rand.Read(random)
+
+	return "omega_go_test_" + hex.EncodeToString(random) + "_"
+}
+
 // TestEnginesAnswerSearchesForReal syncs posts to each live engine and
 // checks the exact results of its searches. Each run uses an index of its
 // own, with a random prefix, and deletes only that index when it ends.
@@ -63,19 +68,9 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			if !engine.available() {
 				t.Skip("the engine's URL or key isn't set, or Turbopuffer runs without -v")
 			}
-			random := make([]byte, 4)
-			_, _ = rand.Read(random)
-			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
+			prefix := randomPrefix()
 
-			file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-			conn, err := db.Open(db.Config{URL: file}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-			cfg := laraveltest.Config()
-			cfg.Database.URL = file
+			cfg := sqliteConfig(t, createTables)
 			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
 			engine.configure(cfg)
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
@@ -92,27 +87,21 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			eventually(t, ctx, "the posts about carbonara but post 2", search.Query[post]("carbonara").WhereNotIn("id", []int64{posts[1].ID}), []string{"Draft about carbonara", "Weeknight dinners"})
 			eventually(t, ctx, "the post whose slug is carbonara", search.Query[post]("carbonara").WhereEq("slug", "carbonara"), []string{"Carbonara at home"})
 			eventually(t, ctx, "the posts about eggs", search.Query[post]("eggs"), []string{"Carbonara at home"})
-			// Every engine matches the last word as the start of a longer
-			// word, as a reader types...
+			// Every engine matches the last word as a prefix.
 			eventually(t, ctx, "the posts with a word starting with guanc", search.Query[post]("guanc"), []string{"Carbonara at home"})
 			eventually(t, ctx, "the posts about a first po", search.Query[post]("first po"), []string{"Hello World"})
 			if engine.orders {
 				eventually(t, ctx, "the posts about carbonara, newest first", search.Query[post]("carbonara").OrderByDesc("created_at"), []string{"Draft about carbonara", "Weeknight dinners", "Carbonara at home"})
 			}
 
-			// An empty search lists every post that passes the filters, in
-			// the search's order, which Turbopuffer takes too when there
-			// are no terms...
+			// An empty search lists every post passing the filters in the
+			// requested order, including on Turbopuffer when terms are empty.
 			eventually(t, ctx, "the published posts, newest first", search.Query[post]("").WhereEq("published", true).OrderByDesc("created_at"), []string{"Weeknight dinners", "Carbonara at home", "Hello World"})
 			everything, err := search.Query[post]("").Paginate(ctx, pagination.Page{Number: 1, Size: 10})
 			if err != nil || everything.Total() != 4 || len(everything.Items()) != 4 {
 				t.Errorf("an empty search found %d of %d posts, %v, want all 4", len(everything.Items()), everything.Total(), err)
 			} else {
-				var listed []string
-				for _, p := range everything.Items() {
-					listed = append(listed, p.Title)
-				}
-				t.Logf("%s: an empty search without an order lists %q", engine.name, listed)
+				t.Logf("%s: an empty search without an order lists %q", engine.name, titlesOf(everything.Items()))
 			}
 
 			page, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 2, Size: 2})
@@ -129,7 +118,7 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			if err := model.Delete(ctx, &posts[2]); err != nil {
 				t.Fatal(err)
 			}
-			// Post 2's slug still starts with carbonara, and post 3 is gone...
+			// Post 2's slug still starts with carbonara, and post 3 is deleted.
 			eventually(t, ctx, "the published posts about carbonara after the edits", published, []string{"Pasta at home"})
 			eventually(t, ctx, "the posts about pasta", search.Query[post]("pasta"), []string{"Pasta at home"})
 
@@ -138,8 +127,7 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("3 `search_test.post` rows imported into index `" + prefix + "searchtest_posts`.")
 			eventually(t, ctx, "the posts about hello after the import", search.Query[post]("hello"), []string{"Hello World"})
 
-			// Posts that tie under an order come newest key first, on every
-			// engine and in both directions...
+			// Tied posts break ties newest key first in both directions.
 			if engine.orders {
 				for _, title := range []string{"Zebra one", "Zebra two", "Zebra three"} {
 					if err := model.Create(ctx, &post{UserID: posts[0].UserID, Title: title, Slug: "zebra", Body: "Stripes.", CreatedAt: posts[0].CreatedAt}); err != nil {
@@ -189,9 +177,7 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			if !engine.available() || databaseURL == "" {
 				t.Skip("the engine's URL or key, or LARAVEL_TEST_POSTGRES_URL, isn't set, or Turbopuffer runs without -v")
 			}
-			random := make([]byte, 4)
-			_, _ = rand.Read(random)
-			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
+			prefix := randomPrefix()
 
 			conn, err := db.Open(db.Config{URL: databaseURL}, drivers...)
 			if err != nil {
@@ -211,15 +197,13 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			seedNotes(t, ctx)
 
 			// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
-			// the spaghetti note's 0.71, the Japan note's 0.22, and the cake's
-			// 0.17. Without MinSimilarity, an engine that keeps an index
-			// finds every note, most similar first...
+			// spaghetti 0.71, Japan 0.22, and cake 0.17. Without MinSimilarity,
+			// indexed engines return every note, most similar first.
 			all := []string{"How I make carbonara", "Spaghetti for dessert", "Packing for Japan", "Chocolate cake"}
 			eventually(t, ctx, "the notes similar to pasta", search.Query[note]("pasta").Semantic(), all)
-			// ...and MinSimilarity(0.8) is a distance threshold of 0.2 on
-			// Typesense, a ranking score threshold of 0.8 on Meilisearch, whose
-			// semantic ranking score is (1 + similarity) / 2, and an error on
-			// Turbopuffer, which has no threshold...
+			// MinSimilarity(0.8) maps to distance_threshold 0.2 on Typesense,
+			// rankingScoreThreshold 0.8 on Meilisearch (where semantic score is
+			// (1 + similarity) / 2), and an error on Turbopuffer.
 			if engine.name == "turbopuffer" {
 				if _, err := search.Query[note]("pasta").Semantic().MinSimilarity(0.8).Get(ctx); err == nil || !strings.Contains(err.Error(), "Turbopuffer has no similarity cutoff") {
 					t.Errorf("MinSimilarity on Turbopuffer returned %v, want its error", err)
@@ -229,9 +213,8 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 				eventually(t, ctx, "the notes with MinSimilarity(0.8) to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), similar)
 			}
 			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert", "Chocolate cake"})
-			// Only the spaghetti note's text says pasta, and it's second by
-			// meaning, so rank fusion puts it first, but Meilisearch combines
-			// scores, and the carbonara note's similarity of 1 leads...
+			// Rank fusion places spaghetti first (text match + 2nd semantically),
+			// whereas Meilisearch combines scores so carbonara's similarity of 1 leads.
 			fused := []string{"Spaghetti for dessert", "How I make carbonara", "Packing for Japan", "Chocolate cake"}
 			if engine.name == "meilisearch" {
 				fused = all
@@ -256,19 +239,9 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			if !engine.available() {
 				t.Skip("the engine's URL or key isn't set, or Turbopuffer runs without -v")
 			}
-			random := make([]byte, 4)
-			_, _ = rand.Read(random)
-			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
+			prefix := randomPrefix()
 
-			file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-			conn, err := db.Open(db.Config{URL: file}, drivers...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-			createTables(t, conn)
-			cfg := laraveltest.Config()
-			cfg.Database.URL = file
+			cfg := sqliteConfig(t, createTables)
 			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
 			engine.configure(cfg)
 			cfg.Search.Meilisearch.Embedder = config.HuggingFaceEmbedder{Model: "BAAI/bge-small-en-v1.5"}
@@ -277,14 +250,11 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
-			// On Meilisearch, search:index sets up the Hugging Face embedder,
-			// and a second run sends the settings again without it...
+			// On Meilisearch, a second search:index sends settings without the unchanged embedder.
 			client.Command("search:index").AssertSuccessful()
 			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` synced.")
 			seed(t, ctx)
 
-			// None of the posts says pasta, and the two about cooking carbonara
-			// mean it...
 			deadline := time.Now().Add(60 * time.Second)
 			for {
 				semantic := search.Query[post]("pasta recipes").Semantic()
@@ -292,12 +262,7 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 					semantic = semantic.MinSimilarity(0)
 				}
 				found, err := semantic.Get(ctx)
-				var titles []string
-				for _, p := range found {
-					titles = append(titles, p.Title)
-				}
-				// Meilisearch's bge-small embeds the post's text fields as
-				// search:index set it up, in this exact order...
+				titles := titlesOf(found)
 				exact := engine.name != "meilisearch" || slices.Equal(titles, []string{"Weeknight dinners", "Carbonara at home", "Hello World", "Draft about carbonara"})
 				if err == nil && len(titles) == 4 && slices.Contains(titles[:2], "Carbonara at home") && slices.Contains(titles[:2], "Weeknight dinners") && exact {
 					t.Logf("%s: the semantic search for pasta recipes found %q", engine.name, titles)
@@ -309,13 +274,8 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 				time.Sleep(time.Second)
 			}
 			hybrid, err := search.Query[post]("carbonara").Hybrid().Get(ctx)
-			var titles []string
-			for _, p := range hybrid {
-				titles = append(titles, p.Title)
-			}
+			titles := titlesOf(hybrid)
 			t.Logf("%s: the hybrid search for carbonara found %q, %v", engine.name, titles, err)
-			// The post about cooking carbonara leads both rankings, and each
-			// engine orders the rest as its own fusion does...
 			if err != nil || len(titles) != 4 || titles[0] != "Carbonara at home" {
 				t.Errorf("the hybrid search for carbonara found %q, %v, want every post, Carbonara at home first", titles, err)
 			}
@@ -324,22 +284,29 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 }
 
 // eventually fails t unless the titles that s finds become want, in order,
-// within 30 seconds, as an engine that indexes in the background catches
-// up.
+// within 30 seconds, as an engine that indexes in the background catches up.
 func eventually[T any](t *testing.T, ctx context.Context, what string, s *search.Builder[T], want []string) {
+	t.Helper()
+	eventuallyMatching(t, ctx, what, s, want, titlesOf[T])
+}
+
+// eventuallySorted waits until the search finds want, in any order.
+func eventuallySorted[T any](t *testing.T, ctx context.Context, what string, s *search.Builder[T], want []string) {
+	t.Helper()
+	eventuallyMatching(t, ctx, what, s, want, sortedTitles[T])
+}
+
+func eventuallyMatching[T any](t *testing.T, ctx context.Context, what string, s *search.Builder[T], want []string, extract func([]T) []string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		found, err := s.Get(ctx)
-		got := []string{}
-		for _, m := range found {
-			got = append(got, reflect.ValueOf(m).FieldByName("Title").String())
-		}
+		got := extract(found)
 		if err == nil && slices.Equal(got, want) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s are %q with %v, want %q", what, got, err, want)
+			t.Fatalf("%s found %q with %v, want %q", what, got, err, want)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -38,9 +38,9 @@ func (r *Request) Background(work func(ctx context.Context) error) {
 	})
 }
 
-// background runs work in a goroutine, once ctx's transaction commits, with
-// ctx's values but not its cancellation or its transaction, and passes the work's error, or its
-// panic, to report, unless the shutdown deadline ended the work.
+// background runs work in a goroutine once ctx's transaction commits, keeping
+// ctx's values without its cancellation or transaction, and reports any error
+// or panic unless the shutdown deadline ended the work.
 func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) error, report func(ctx context.Context, err error)) {
 	run := func(ctx context.Context) {
 		var span trace.Span

@@ -247,9 +247,21 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	return n, err
 }
 
+// FlushError flushes the underlying writer and reports any write error, so
+// [http.ResponseController.Flush] doesn't lose disconnect errors behind Flush.
+func (w *statusWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	w.sent(err)
+
+	return err
+}
+
 // Flush supports handlers that ask the writer itself to flush.
 func (w *statusWriter) Flush() {
-	http.NewResponseController(w.ResponseWriter).Flush()
+	_ = w.FlushError()
 }
 
 // Unwrap lets [http.ResponseController] reach the connection, to hijack it

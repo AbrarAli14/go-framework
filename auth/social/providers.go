@@ -18,10 +18,8 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// builtins are Laravel's own providers.
 var builtins = map[Provider]driver{Google: googleFlow, GitHub: gitHubFlow, Microsoft: microsoftFlow}
 
-// openIDScopes are what Google and Microsoft logins ask for.
 var openIDScopes = []string{"openid", "email", "profile"}
 
 func googleFlow(ctx context.Context, provider Provider) (*flow, error) {
@@ -96,7 +94,6 @@ func unconfigured(provider Provider) error {
 // email addresses Microsoft verifies.
 const microsoftConsumers = "9188040d-6c67-4c5b-b112-36a304b66dad"
 
-// maxResponse bounds what a provider's response may hold.
 const maxResponse = 1 << 20
 
 func (p Provider) label() string {
@@ -126,7 +123,6 @@ func httpClient(ctx context.Context) *http.Client {
 	return defaultClient
 }
 
-// tokens is the token endpoint's response.
 type tokens struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -151,16 +147,15 @@ func (t *tokens) token() Token {
 	return token
 }
 
-// exchange trades the callback's code for the provider's tokens.
 func exchange(ctx context.Context, provider Provider, flow *flow, login pendingLogin, code string) (*tokens, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {login.CallbackURL},
 		"code_verifier": {login.Verifier},
+		"client_id":     {flow.client.ClientID},
+		"client_secret": {flow.client.ClientSecret},
 	}
-	form.Set("client_id", flow.client.ClientID)
-	form.Set("client_secret", flow.client.ClientSecret)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, flow.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, providerError(provider, "%s's token endpoint is invalid: %v", provider.label(), err)
@@ -196,8 +191,6 @@ func exchange(ctx context.Context, provider Provider, flow *flow, login pendingL
 	return &issued, nil
 }
 
-// send sends req and returns its status and up to maxResponse bytes of its
-// body.
 func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	res, err := httpClient(ctx).Do(req)
 	if err != nil {
@@ -210,7 +203,6 @@ func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	return res.StatusCode, body, err
 }
 
-// getJSON gets url with header and decodes its JSON response into dst.
 func getJSON(ctx context.Context, url string, header http.Header, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -244,13 +236,14 @@ func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
+	email := text(claims, "email")
 	verified, _ := claims["email_verified"].(bool)
 
 	return &Profile{
 		ID:            id,
 		Name:          text(claims, "name"),
-		Email:         text(claims, "email"),
-		EmailVerified: verified && text(claims, "email") != "",
+		Email:         email,
+		EmailVerified: verified && email != "",
 		Avatar:        text(claims, "picture"),
 		Raw:           claims,
 	}, nil
@@ -286,11 +279,13 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 		verified = verified || edov == "1" || edov == "true"
 	}
 
+	email := text(claims, "email")
+
 	return &Profile{
 		ID:            id,
 		Name:          text(claims, "name"),
-		Email:         text(claims, "email"),
-		EmailVerified: verified && text(claims, "email") != "",
+		Email:         email,
+		EmailVerified: verified && email != "",
 		Raw:           claims,
 	}, nil
 }
@@ -337,7 +332,6 @@ func github(ctx context.Context, api string, issued *tokens, appName string) (*P
 	return profile, nil
 }
 
-// A githubEmail is one of the addresses GitHub's emails API lists.
 type githubEmail struct {
 	Email    string `json:"email"`
 	Primary  bool   `json:"primary"`

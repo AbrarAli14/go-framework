@@ -315,7 +315,9 @@ func (t *Task) due(minute time.Time, environment string) bool {
 func (t *Task) next(now time.Time) (time.Time, bool) {
 	e := t.parsed()
 	if t.repeat > 0 && e.matches(now) {
-		return now.Truncate(t.repeat).Add(t.repeat), true
+		if next := now.Truncate(t.repeat).Add(t.repeat); e.matches(next) {
+			return next, true
+		}
 	}
 
 	return e.next(now)

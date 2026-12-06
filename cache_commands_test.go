@@ -26,13 +26,8 @@ func databaseCacheApplication(t *testing.T) *App {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = app.Close() })
-	for _, statement := range []string{
-		`create table cache ("key" varchar(255) primary key, value text not null, expiration datetime not null)`,
-		`create table cache_locks ("key" varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)`,
-	} {
-		if _, err := app.db.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
+	if err := cache.CreateTables(app.Context(t.Context())); err != nil {
+		t.Fatal(err)
 	}
 
 	return app

@@ -40,7 +40,8 @@ func (res *Response) head() (string, bool) {
 		var joined strings.Builder
 		for _, tag := range tags {
 			text, _ := tag.(string)
-			joined.WriteString(text + "\n")
+			joined.WriteString(text)
+			joined.WriteByte('\n')
 		}
 
 		return joined.String(), true
@@ -65,6 +66,28 @@ func headTags(head string) []metaOrLink {
 	}
 
 	return tags
+}
+
+func metaContents(head, name string) []string {
+	var found []string
+	for _, tag := range headTags(head) {
+		if tag.element == "meta" && (tag.attributes["name"] == name || tag.attributes["property"] == name) {
+			found = append(found, tag.attributes["content"])
+		}
+	}
+
+	return found
+}
+
+func linkHrefs(head, rel string) []string {
+	var found []string
+	for _, tag := range headTags(head) {
+		if tag.element == "link" && tag.attributes["rel"] == rel {
+			found = append(found, tag.attributes["href"])
+		}
+	}
+
+	return found
 }
 
 // AssertTitle fails the test unless the page's head contains exactly one
@@ -98,12 +121,7 @@ func (res *Response) AssertMeta(name, content string) *Response {
 	if !ok {
 		return res
 	}
-	var found []string
-	for _, tag := range headTags(head) {
-		if tag.element == "meta" && (tag.attributes["name"] == name || tag.attributes["property"] == name) {
-			found = append(found, tag.attributes["content"])
-		}
-	}
+	found := metaContents(head, name)
 	switch {
 	case len(found) == 0:
 		res.fail("the head has no <meta> named %q, want %q", name, content)
@@ -124,10 +142,8 @@ func (res *Response) AssertMetaMissing(name string) *Response {
 	if !ok {
 		return res
 	}
-	for _, tag := range headTags(head) {
-		if tag.element == "meta" && (tag.attributes["name"] == name || tag.attributes["property"] == name) {
-			res.fail("the head has a <meta> named %q with %q, want none", name, tag.attributes["content"])
-		}
+	for _, content := range metaContents(head, name) {
+		res.fail("the head has a <meta> named %q with %q, want none", name, content)
 	}
 
 	return res
@@ -143,16 +159,9 @@ func (res *Response) AssertLink(rel, href string) *Response {
 	if !ok {
 		return res
 	}
-	var found []string
-	for _, tag := range headTags(head) {
-		if tag.element == "link" && tag.attributes["rel"] == rel {
-			if tag.attributes["href"] == href {
-				return res
-			}
-			found = append(found, tag.attributes["href"])
-		}
+	if found := linkHrefs(head, rel); !slices.Contains(found, href) {
+		res.fail("the head has no <link rel=%q> to %q; its links with that rel go to %q", rel, href, found)
 	}
-	res.fail("the head has no <link rel=%q> to %q; its links with that rel go to %q", rel, href, found)
 
 	return res
 }
@@ -166,10 +175,8 @@ func (res *Response) AssertLinkMissing(rel string) *Response {
 	if !ok {
 		return res
 	}
-	for _, tag := range headTags(head) {
-		if tag.element == "link" && tag.attributes["rel"] == rel {
-			res.fail("the head has a <link rel=%q> to %q, want none", rel, tag.attributes["href"])
-		}
+	for _, href := range linkHrefs(head, rel) {
+		res.fail("the head has a <link rel=%q> to %q, want none", rel, href)
 	}
 
 	return res

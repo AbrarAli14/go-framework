@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,8 +103,12 @@ func (m CacheHeaders) control() string {
 	add(m.NoCache, "no-cache")
 	add(m.NoStore, "no-store")
 	add(m.MustRevalidate, "must-revalidate")
-	add(m.MaxAge > 0, fmt.Sprintf("max-age=%d", int(m.MaxAge/time.Second)))
-	add(m.SharedMaxAge > 0, fmt.Sprintf("s-maxage=%d", int(m.SharedMaxAge/time.Second)))
+	if m.MaxAge > 0 {
+		directives = append(directives, "max-age="+strconv.Itoa(int(m.MaxAge/time.Second)))
+	}
+	if m.SharedMaxAge > 0 {
+		directives = append(directives, "s-maxage="+strconv.Itoa(int(m.SharedMaxAge/time.Second)))
+	}
 	add(m.Immutable, "immutable")
 
 	return strings.Join(directives, ", ")

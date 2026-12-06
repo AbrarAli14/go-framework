@@ -225,8 +225,13 @@ func (rt *Router) Inertia(uri, component string) *Route {
 // "/api/users/7"). Longer prefixes take precedence, and domain-scoped
 // fallbacks take precedence over domainless ones. Static files in the public
 // directory are served before fallbacks run.
+//
+// A fallback handles GET and HEAD requests. Any other request that matches
+// no route gets a 404 without running the fallback or its middleware, so a
+// form posted to a missing page isn't refused for its CSRF token. The 404 is
+// JSON when the fallback's routes answer errors as JSON, as API routes do.
 func (rt *Router) Fallback(handler web.Handler) *Route {
-	route := rt.route(nil, "{fallback...}", handler)
+	route := rt.route([]string{http.MethodGet}, "{fallback...}", handler)
 	route.action = functionName(handler)
 	rt.table.fallbacks = append(rt.table.fallbacks, route)
 

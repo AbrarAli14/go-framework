@@ -37,7 +37,11 @@ func (d *dispatcher) file(r *web.Request) *web.Response {
 			return nil
 		}
 		if !strings.HasSuffix(requested, "/") {
-			location := url.URL{Path: requested + "/", RawPath: r.URL.RawPath + "/", RawQuery: r.URL.RawQuery}
+			rawPath := ""
+			if r.URL.RawPath != "" {
+				rawPath = r.URL.RawPath + "/"
+			}
+			location := url.URL{Path: requested + "/", RawPath: rawPath, RawQuery: r.URL.RawQuery}
 
 			return web.Redirect(location.String()).WithStatus(http.StatusMovedPermanently)
 		}

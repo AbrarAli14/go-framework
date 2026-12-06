@@ -189,7 +189,6 @@ func (w *textWriter) finish() string {
 	return strings.Join(w.blocks, "\n\n")
 }
 
-// blocks returns the blocks of n's children.
 func blocks(n *html.Node) []string {
 	var w textWriter
 	w.children(n)
@@ -198,7 +197,6 @@ func blocks(n *html.Node) []string {
 	return w.blocks
 }
 
-// inline returns n's children as one line.
 func inline(n *html.Node) string {
 	return strings.Join(strings.Fields(strings.Join(blocks(n), " ")), " ")
 }
@@ -220,7 +218,6 @@ func rawText(n *html.Node) string {
 	return text.String()
 }
 
-// rows returns the cells of a data table's rows.
 func rows(n *html.Node) [][]string {
 	var all [][]string
 	for child := range n.ChildNodes() {

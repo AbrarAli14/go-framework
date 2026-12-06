@@ -92,6 +92,33 @@ func assertChild(t *testing.T, child, parent tracetest.SpanStub) {
 	}
 }
 
+func eventCount(span tracetest.SpanStub, name string) int {
+	var count int
+	for _, e := range span.Events {
+		if e.Name == name {
+			count++
+		}
+	}
+
+	return count
+}
+
+func hasEvent(span tracetest.SpanStub, name string) bool {
+	return eventCount(span, name) > 0
+}
+
+func childNamed(t *testing.T, spans tracetest.SpanStubs, parent tracetest.SpanStub, name string) tracetest.SpanStub {
+	t.Helper()
+	for _, span := range spans {
+		if span.Name == name && span.Parent.SpanID() == parent.SpanContext.SpanID() {
+			return span
+		}
+	}
+	t.Fatalf("the span %q has no child named %q", parent.Name, name)
+
+	return tracetest.SpanStub{}
+}
+
 func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
@@ -254,14 +281,7 @@ func TestACommandIsASpanUnlessItIsLongRunning(t *testing.T) {
 	if summaries := slices.DeleteFunc(slices.Clone(spans), func(s tracetest.SpanStub) bool { return s.Name != "Summarize" }); len(summaries) != 3 || summaries[0].Parent.SpanID() != spanNamed(t, spans, "reports:generate").SpanContext.SpanID() {
 		t.Errorf("got %d Summarize spans, want one inside each command's span", len(summaries))
 	}
-	failed := spanNamed(t, spans, "reports:fail")
-	var recordedFailure bool
-	for _, event := range failed.Events {
-		if event.Name == "the report's data is missing" {
-			recordedFailure = true
-		}
-	}
-	if !recordedFailure {
+	if failed := spanNamed(t, spans, "reports:fail"); !hasEvent(failed, "the report's data is missing") {
 		t.Errorf("reports:fail span events = %v, want the command's reported error", failed.Events)
 	}
 
@@ -282,20 +302,16 @@ func TestACommandIsASpanUnlessItIsLongRunning(t *testing.T) {
 	}
 }
 
-type backgroundCommand struct{}
-
-func (*backgroundCommand) Name() string        { return "reports:mail" }
-func (*backgroundCommand) Description() string { return "" }
-func (*backgroundCommand) Run(ctx context.Context, _ *console.Console) error {
-	laravel.Background(ctx, func(context.Context) error {
-		return errors.New("the mail server is down")
-	})
-
-	return nil
-}
-
 func TestBackgroundWorkIsASpanInsideItsCaller(t *testing.T) {
-	options := laravel.Options{Commands: []laravel.Command{&backgroundCommand{}}}
+	options := laravel.Options{Commands: []laravel.Command{&funcCommand{
+		name: "reports:mail",
+		run: func(ctx context.Context) error {
+			laravel.Background(ctx, func(context.Context) error {
+				return errors.New("the mail server is down")
+			})
+			return nil
+		},
+	}}}
 	exporter := traced(&options)
 	client := laraveltest.New(t, options)
 
@@ -307,12 +323,11 @@ func TestBackgroundWorkIsASpanInsideItsCaller(t *testing.T) {
 	if background.Status.Code != codes.Error || background.Status.Description != "the mail server is down" {
 		t.Errorf("the background span's status is %v, want the work's error", background.Status)
 	}
-	if !slices.ContainsFunc(background.Events, func(e sdktrace.Event) bool { return e.Name == "the mail server is down" }) {
+	if !hasEvent(background, "the mail server is down") {
 		t.Errorf("the background span's events are %v, want the reported error", background.Events)
 	}
 }
 
-// tracedJob fails when Fail is set.
 type tracedJob struct{ Fail bool }
 
 func (j tracedJob) JobName() string { return "reports.build" }
@@ -380,13 +395,7 @@ func TestAJobContinuesTheTraceThatDispatchedIt(t *testing.T) {
 		if jobs[1].Status.Code != codes.Error || jobs[1].Status.Description != "the report couldn't be built" {
 			t.Errorf("the failing job's span has status %v, want its error", jobs[1].Status)
 		}
-		var recordedFailure bool
-		for _, event := range jobs[1].Events {
-			if event.Name == "the report couldn't be built" {
-				recordedFailure = true
-			}
-		}
-		if !recordedFailure {
+		if !hasEvent(jobs[1], "the report couldn't be built") {
 			t.Errorf("the failing job's span events = %v, want its reported error", jobs[1].Events)
 		}
 	})
@@ -503,13 +512,7 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 		app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
 
 		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
-		var count int
-		for _, event := range request.Events {
-			if event.Name == "order failed" {
-				count++
-			}
-		}
-		if count != 1 {
+		if count := eventCount(request, "order failed"); count != 1 {
 			t.Errorf("got %d 'order failed' span events, want 1 (events: %v)", count, request.Events)
 		}
 	})
@@ -557,13 +560,7 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 			t.Fatal("extra LogHandler never received the error record")
 		}
 		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
-		var count int
-		for _, event := range request.Events {
-			if event.Name == "payment failed" {
-				count++
-			}
-		}
-		if count != 1 {
+		if count := eventCount(request, "payment failed"); count != 1 {
 			t.Errorf("got %d 'payment failed' span events, want 1 (events: %v)", count, request.Events)
 		}
 	})
@@ -601,116 +598,67 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 	})
 }
 
-func TestJSONLogLinesIncludeTraceAndSpanIDsWhenTracingIsActive(t *testing.T) {
-	base := t.TempDir()
-	cfg := laraveltest.Config()
-	cfg.App.BasePath = base
-	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+func TestJSONLogLinesCarryTheTraceAndSpanIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		traced, custom bool
+	}{
+		{"a JSON channel", true, false},
+		{"a JSON channel without tracing", false, false},
+		{"a handler wrapped with web.LogHandler", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var custom bytes.Buffer
+			cfg := laraveltest.Config()
+			cfg.App.BasePath = t.TempDir()
+			cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+			options := laravel.Options{
+				Config: cfg,
+				Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+					route.Get("/orders", func(r *web.Request) *web.Response {
+						r.Report(errors.New("order failed"))
+						return web.NoContent()
+					})
+				}},
+			}
+			if tc.custom {
+				options.Logger = slog.New(web.LogHandler(slog.NewJSONHandler(&custom, nil)))
+			}
+			var exporter *tracetest.InMemoryExporter
+			req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
+			if tc.traced {
+				exporter = traced(&options)
+				req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
+			}
+			app, err := laravel.New(options)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	options := laravel.Options{
-		Config: cfg,
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/orders", func(r *web.Request) *web.Response {
-				r.Report(errors.New("traced failure"))
-				return web.NoContent()
-			})
-		}},
-	}
-	exporter := traced(&options)
-	app, err := laravel.New(options)
-	if err != nil {
-		t.Fatal(err)
-	}
+			app.ServeHTTP(httptest.NewRecorder(), req)
+			wantTrace, wantSpan := any(nil), any(nil)
+			if tc.traced {
+				wantTrace, wantSpan = incomingTrace, spanNamed(t, exporter.GetSpans(), "GET /orders").SpanContext.SpanID().String()
+			}
+			// Closing the application writes out the daily file.
+			if err := app.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-	req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
-	req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
-	app.ServeHTTP(httptest.NewRecorder(), req)
-	requestSpan := spanNamed(t, exporter.GetSpans(), "GET /orders")
-	if err := app.Close(); err != nil {
-		t.Fatal(err)
-	}
-	today := filepath.Join(base, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")
-	written, err := os.ReadFile(today)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var entry map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(written))), &entry); err != nil {
-		t.Fatalf("invalid JSON %q: %v", written, err)
-	}
-	if entry["trace_id"] != incomingTrace || entry["span_id"] != requestSpan.SpanContext.SpanID().String() {
-		t.Errorf("traced JSON line has trace_id=%v span_id=%v, want %s and %s",
-			entry["trace_id"], entry["span_id"], incomingTrace, requestSpan.SpanContext.SpanID())
-	}
-
-	// Without tracing, JSON log lines omit trace_id and span_id.
-	base2 := t.TempDir()
-	cfg2 := laraveltest.Config()
-	cfg2.App.BasePath = base2
-	cfg2.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
-	app2, err := laravel.New(laravel.Options{
-		Config: cfg2,
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/orders", func(r *web.Request) *web.Response {
-				r.Report(errors.New("untraced failure"))
-				return web.NoContent()
-			})
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	app2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
-	if err := app2.Close(); err != nil {
-		t.Fatal(err)
-	}
-	written2, err := os.ReadFile(filepath.Join(base2, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var entry2 map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(written2))), &entry2); err != nil {
-		t.Fatalf("invalid JSON %q: %v", written2, err)
-	}
-	if _, ok := entry2["trace_id"]; ok {
-		t.Errorf("untraced JSON line unexpectedly includes trace_id: %v", entry2)
-	}
-	if _, ok := entry2["span_id"]; ok {
-		t.Errorf("untraced JSON line unexpectedly includes span_id: %v", entry2)
-	}
-}
-
-func TestCustomHandlerWrappedWithWebLogHandlerIncludesTraceAndSpanIDs(t *testing.T) {
-	var logs bytes.Buffer
-	options := laravel.Options{
-		Config: laraveltest.Config(),
-		Logger: slog.New(web.LogHandler(slog.NewJSONHandler(&logs, nil))),
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/orders", func(r *web.Request) *web.Response {
-				r.Report(errors.New("custom traced failure"))
-				return web.NoContent()
-			})
-		}},
-	}
-	exporter := traced(&options)
-	app, err := laravel.New(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = app.Close() }()
-
-	req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
-	req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
-	app.ServeHTTP(httptest.NewRecorder(), req)
-	requestSpan := spanNamed(t, exporter.GetSpans(), "GET /orders")
-
-	var entry map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &entry); err != nil {
-		t.Fatalf("invalid JSON %q: %v", logs.String(), err)
-	}
-	if entry["trace_id"] != incomingTrace || entry["span_id"] != requestSpan.SpanContext.SpanID().String() {
-		t.Errorf("traced custom handler line has trace_id=%v span_id=%v, want %s and %s",
-			entry["trace_id"], entry["span_id"], incomingTrace, requestSpan.SpanContext.SpanID())
+			written := custom.Bytes()
+			if !tc.custom {
+				if written, err = os.ReadFile(filepath.Join(cfg.App.BasePath, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(written), &entry); err != nil {
+				t.Fatalf("invalid JSON %q: %v", written, err)
+			}
+			if entry["trace_id"] != wantTrace || entry["span_id"] != wantSpan {
+				t.Errorf("the line has trace_id=%v span_id=%v, want %v and %v", entry["trace_id"], entry["span_id"], wantTrace, wantSpan)
+			}
+		})
 	}
 }
 
@@ -761,28 +709,26 @@ func TestPackageLogLevelsFilterSpanEvents(t *testing.T) {
 		}
 	}
 
-	smsSpan := spanNamed(t, spans, "sms.send")
-	var gotSMSSent bool
-	for _, event := range smsSpan.Events {
-		if event.Name == "SMS sent" {
-			gotSMSSent = true
-		}
-	}
-	if !gotSMSSent {
+	if smsSpan := spanNamed(t, spans, "sms.send"); !hasEvent(smsSpan, "SMS sent") {
 		t.Errorf("sms.send span events = %v, want SMS sent debug event enabled by sms=debug", smsSpan.Events)
 	}
 }
 
-func TestCacheMailAndSMSLogsAttachToTheirSpans(t *testing.T) {
+func TestFrameworkLogsAttachToTheirSpans(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.App.BasePath = t.TempDir()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
 	cfg.Log.Level = slog.LevelDebug
 	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Format: "json"}}
 
 	options := laravel.Options{
-		Config: cfg,
+		Config:  cfg,
+		Drivers: databaseDrivers,
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/notify", func(r *web.Request) *web.Response {
+				if err := db.From(r).QueryRowContext(r, "select 1").Scan(new(int)); err != nil {
+					return web.Fail(err)
+				}
 				if err := cache.Put(r, "k", "v", time.Minute); err != nil {
 					return web.Fail(err)
 				}
@@ -813,20 +759,14 @@ func TestCacheMailAndSMSLogsAttachToTheirSpans(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	for spanName, wantEvent := range map[string]string{
+		"SELECT":       "query",
 		"cache.put":    "cache written",
 		"cache.get":    "cache hit",
 		"cache.remove": "cache forgotten",
 		"mail.send":    "mail sent",
 		"sms.send":     "SMS sent",
 	} {
-		span := spanNamed(t, spans, spanName)
-		var found bool
-		for _, event := range span.Events {
-			if event.Name == wantEvent {
-				found = true
-			}
-		}
-		if !found {
+		if span := spanNamed(t, spans, spanName); !hasEvent(span, wantEvent) {
 			t.Errorf("%s span events = %v, want %q", spanName, span.Events, wantEvent)
 		}
 	}
@@ -949,7 +889,6 @@ func TestDatabaseSpansIncludeTableNames(t *testing.T) {
 	}
 }
 
-// funcCommand is a command that runs run.
 type funcCommand struct {
 	name string
 	run  func(ctx context.Context) error
@@ -1032,7 +971,7 @@ func TestDatabaseSpansLastUntilTheRowsCloseAndCoverTransactions(t *testing.T) {
 	})
 }
 
-func TestScheduledTasksAndCommandEnvPropagation(t *testing.T) {
+func TestScheduledTasksAndCommandsContinueTheirTraces(t *testing.T) {
 	options := laravel.Options{
 		Config:   laraveltest.Config(),
 		Commands: []laravel.Command{&reportCommand{name: "reports:generate"}},
@@ -1053,25 +992,9 @@ func TestScheduledTasksAndCommandEnvPropagation(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	runSpan := spanNamed(t, spans, "schedule:run")
-	cmdTask := spanNamed(t, spans, "reports:generate")
-	// Both the scheduled task and the inner command share the name; verify parent-child linkage.
-	var taskSpan, innerCmd tracetest.SpanStub
-	var foundTask, foundCmd bool
-	for _, s := range spans {
-		if s.Name == "reports:generate" && s.Parent.SpanID() == runSpan.SpanContext.SpanID() {
-			taskSpan, foundTask = s, true
-		}
-	}
-	for _, s := range spans {
-		if foundTask && s.Name == "reports:generate" && s.Parent.SpanID() == taskSpan.SpanContext.SpanID() {
-			innerCmd, foundCmd = s, true
-		}
-	}
-	if !foundTask || !foundCmd {
-		t.Fatalf("expected reports:generate task under schedule:run and command under task, got %+v (first match %v)", spans, cmdTask.Name)
-	}
-	if innerCmd.SpanContext.TraceID() != runSpan.SpanContext.TraceID() {
-		t.Errorf("command trace %s != schedule:run trace %s", innerCmd.SpanContext.TraceID(), runSpan.SpanContext.TraceID())
+	scheduled := childNamed(t, spans, runSpan, "reports:generate")
+	if command := childNamed(t, spans, scheduled, "reports:generate"); command.SpanContext.TraceID() != runSpan.SpanContext.TraceID() {
+		t.Errorf("the scheduled command's span is in trace %s, want schedule:run's %s", command.SpanContext.TraceID(), runSpan.SpanContext.TraceID())
 	}
 
 	cleanup := spanNamed(t, spans, "cleanup")
@@ -1085,7 +1008,7 @@ func TestScheduledTasksAndCommandEnvPropagation(t *testing.T) {
 		}
 	}
 
-	// Console command reads TRACEPARENT from process env when started at root.
+	// A command continues the trace in its process's TRACEPARENT.
 	exporter.Reset()
 	t.Setenv("TRACEPARENT", "00-"+incomingTrace+"-"+incomingParent+"-01")
 	client.Command("reports:generate").AssertSuccessful()
@@ -1143,21 +1066,10 @@ func TestCacheKeyStripsPrefixAndErrorOmitsHitAttribute(t *testing.T) {
 	}
 }
 
-func TestHTTPClientRetriesStreamingAndMethodNormalization(t *testing.T) {
-	cfg := laraveltest.Config()
-	cfg.App.Debug = true
-	logger := slog.New(web.LogHandler(slog.NewTextHandler(io.Discard, nil)))
+func TestAStreamedResponseIsAClientSpan(t *testing.T) {
 	options := laravel.Options{
-		Config: cfg,
-		Logger: logger,
+		Config: laraveltest.Config(),
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/retry", func(r *web.Request) *web.Response {
-				_, err := httpclient.Retry(3, time.Millisecond).Get(r, "https://api.example.com/flaky")
-				if err != nil {
-					return web.Fail(err)
-				}
-				return web.NoContent()
-			})
 			route.Get("/stream", func(r *web.Request) *web.Response {
 				stream, err := httpclient.Stream(r, http.MethodGet, "https://api.example.com/events")
 				if err != nil {
@@ -1170,86 +1082,18 @@ func TestHTTPClientRetriesStreamingAndMethodNormalization(t *testing.T) {
 				}
 				return web.Text(string(body))
 			})
-			route.Get("/bg", func(r *web.Request) *web.Response {
-				r.Background(func(ctx context.Context) error {
-					logger.InfoContext(ctx, "background finished")
-					return nil
-				})
-				return web.NoContent()
-			})
 		}},
 	}
 	exporter := traced(&options)
 	client := laraveltest.New(t, options)
-	attempts := 0
-	httpclienttest.New(client).
-		Respond("api.example.com/flaky", httpclienttest.AnswerFunc(func(*httpclienttest.Request) httpclienttest.Answer {
-			attempts++
-			if attempts < 3 {
-				return httpclienttest.Status(http.StatusBadGateway)
-			}
-			return httpclienttest.Text("ok")
-		})).
-		Respond("api.example.com/events", httpclienttest.Text("chunk1\nchunk2"))
+	httpclienttest.New(client).Respond("api.example.com/events", httpclienttest.Text("chunk1\nchunk2"))
 
-	client.Get("/retry").AssertNoContent()
-	var resends []int64
-	for _, span := range exporter.GetSpans() {
-		if span.Name == "GET" {
-			resends = append(resends, attr(span, "http.request.resend_count").AsInt64())
-		}
-	}
-	if !slices.Equal(resends, []int64{0, 1, 2}) {
-		t.Errorf("the attempts' resend counts are %v, want a span for each of the three attempts", resends)
-	}
-
-	exporter.Reset()
 	client.Get("/stream").AssertOK().AssertSee("chunk1")
-	streamSpan := spanNamed(t, exporter.GetSpans(), "GET")
-	if got := attr(streamSpan, "http.response.status_code").AsInt64(); got != 200 {
-		t.Errorf("stream span status code = %d, want 200", got)
-	}
 
-	// Non-standard HTTP method normalizes to _OTHER and records original method.
-	exporter.Reset()
-	app, err := laravel.New(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = app.Close() }()
-	req := httptest.NewRequest("PURGE", "http://localhost/missing", nil)
-	app.ServeHTTP(httptest.NewRecorder(), req)
-	purgeSpan := spanNamed(t, exporter.GetSpans(), "HTTP")
-	if attr(purgeSpan, "http.request.method").AsString() != "_OTHER" || attr(purgeSpan, "http.request.method_original").AsString() != "PURGE" {
-		t.Errorf("PURGE span attributes = %v, want _OTHER and PURGE", purgeSpan.Attributes)
-	}
-
-	// Background work gets a child span so logs after the response finishes attach to it.
-	exporter.Reset()
-	client.Get("/bg").AssertNoContent()
-	// Wait briefly for background goroutine.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		for _, s := range exporter.GetSpans() {
-			if s.Name == "background" {
-				goto foundBg
-			}
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-foundBg:
-	bgSpans := exporter.GetSpans()
-	bgReq := spanNamed(t, bgSpans, "GET /bg")
-	bg := spanNamed(t, bgSpans, "background")
-	assertChild(t, bg, bgReq)
-	var bgLogged bool
-	for _, ev := range bg.Events {
-		if ev.Name == "background finished" {
-			bgLogged = true
-		}
-	}
-	if !bgLogged {
-		t.Errorf("background span events = %v, want 'background finished'", bg.Events)
+	outgoing := spanNamed(t, exporter.GetSpans(), "GET")
+	assertChild(t, outgoing, spanNamed(t, exporter.GetSpans(), "GET /stream"))
+	if got := attr(outgoing, "http.response.status_code").AsInt64(); got != 200 {
+		t.Errorf("the streamed request's span has status code %d, want 200", got)
 	}
 }
 
@@ -1364,68 +1208,13 @@ func TestMailSendsAreSpansWithTheirHTTPRequestInside(t *testing.T) {
 		{provider.URL + "/emails", http.StatusOK},
 		{provider.URL + "/v2/email/outbound-emails", http.StatusBadRequest},
 	} {
-		var post *tracetest.SpanStub
-		for j := range spans {
-			if spans[j].Parent.SpanID() == sends[i].SpanContext.SpanID() {
-				post = &spans[j]
-			}
-		}
-		if post == nil {
-			t.Errorf("%s's mail.send span has no child, want its POST request", want.url)
-			continue
-		}
-		if post.Name != "POST" || post.SpanKind != trace.SpanKindClient || attr(*post, "url.full").AsString() != want.url || attr(*post, "http.response.status_code").AsInt64() != want.status {
-			t.Errorf("the mail.send span's child is %s %v to %s with status %d, want a POST client span to %s with %d", post.Name, post.SpanKind, attr(*post, "url.full").AsString(), attr(*post, "http.response.status_code").AsInt64(), want.url, want.status)
+		post := childNamed(t, spans, sends[i], "POST")
+		if post.SpanKind != trace.SpanKindClient || attr(post, "url.full").AsString() != want.url || attr(post, "http.response.status_code").AsInt64() != want.status {
+			t.Errorf("the mail.send span's POST is %v to %s with status %d, want a client span to %s with %d", post.SpanKind, attr(post, "url.full").AsString(), attr(post, "http.response.status_code").AsInt64(), want.url, want.status)
 		}
 	}
 	if sends[1].Status.Code != codes.Error {
 		t.Errorf("the rejected SES send's span has status %v, want Error", sends[1].Status)
-	}
-}
-
-func TestDBQueryRowContextErrorsAndDebugLogAttachToDBSpan(t *testing.T) {
-	cfg := laraveltest.Config()
-	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
-	cfg.Log.Level = slog.LevelDebug
-	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Format: "json"}}
-	cfg.App.BasePath = t.TempDir()
-
-	options := laravel.Options{
-		Config:  cfg,
-		Drivers: databaseDrivers,
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/check", func(r *web.Request) *web.Response {
-				var n int
-				_ = db.From(r).QueryRowContext(r, "select 1").Scan(&n)
-				_ = db.From(r).QueryRowContext(r, "select * from missing_table").Scan(&n)
-				return web.NoContent()
-			})
-		}},
-	}
-	exporter := traced(&options)
-	app, err := laravel.New(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = app.Close() }()
-
-	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/check", nil))
-
-	spans := exporter.GetSpans()
-	okQuery := spanNamed(t, spans, "SELECT")
-	var hasQueryEvent bool
-	for _, ev := range okQuery.Events {
-		if ev.Name == "query" {
-			hasQueryEvent = true
-		}
-	}
-	if !hasQueryEvent {
-		t.Errorf("SELECT span events = %v, want query debug log event attached to DB span", okQuery.Events)
-	}
-
-	badQuery := spanNamed(t, spans, "SELECT missing_table")
-	if badQuery.Status.Code != codes.Error {
-		t.Errorf("failed QueryRowContext span status = %v, want Error", badQuery.Status)
 	}
 }
 

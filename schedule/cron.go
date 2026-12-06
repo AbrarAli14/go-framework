@@ -36,9 +36,9 @@ var fields = [5]field{
 // parseExpression parses five fields that support *, lists, ranges, steps,
 // month and weekday names, and L for the month's last day.
 func parseExpression(text string) (expression, error) {
-	parts := strings.Fields(text)
-	if len(parts) != 5 {
-		return expression{}, fmt.Errorf("the cron expression %q needs five fields, such as */5 8-17 * * MON-FRI", text)
+	parts, err := splitFields(text)
+	if err != nil {
+		return expression{}, err
 	}
 
 	var e expression
@@ -65,6 +65,15 @@ func parseExpression(text string) (expression, error) {
 	e.anyDay, e.anyWeekday = parts[2] == "*", parts[4] == "*"
 
 	return e, nil
+}
+
+func splitFields(text string) ([]string, error) {
+	parts := strings.Fields(text)
+	if len(parts) != 5 {
+		return nil, fmt.Errorf("the cron expression %q needs five fields, such as */5 8-17 * * MON-FRI", text)
+	}
+
+	return parts, nil
 }
 
 // withoutLast takes L out of a day field's list.

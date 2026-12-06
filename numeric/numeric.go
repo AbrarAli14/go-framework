@@ -44,8 +44,6 @@ type Decimal struct {
 	scale    int32
 }
 
-var ten = big.NewInt(10)
-
 // Parse parses a decimal string such as "19.99", "-0.5", or "1.5e3". It
 // preserves trailing fractional zeros, so "19.90" has a scale of 2. Parse
 // returns an error if s is not a valid decimal, exceeds 1000 significant
@@ -84,20 +82,11 @@ func Parse(s string) (Decimal, error) {
 		return Decimal{new(big.Int), int32(scale)}, nil
 	}
 
-	var sigLen, shift int
-	switch {
-	case fracTrim == "":
-		wholeSig := strings.TrimRight(whole, "0")
-		sigLen = len(wholeSig)
-		shift = exponent + (len(whole) - len(wholeSig))
-	case whole == "":
-		sigLen = len(strings.TrimLeft(fracTrim, "0"))
-		shift = exponent - len(fracTrim)
-	default:
-		sigLen = len(whole) + len(fracTrim)
-		shift = exponent - len(fracTrim)
-	}
-	if sigLen > maxDigits || shift > maxExponent || shift < -maxExponent {
+	// shift is the power of ten of the last significant digit.
+	digits := whole + fracTrim
+	significant := strings.TrimRight(digits, "0")
+	shift := exponent - len(fracTrim) + len(digits) - len(significant)
+	if len(strings.TrimLeft(significant, "0")) > maxDigits || shift > maxExponent || shift < -maxExponent {
 		return Decimal{}, syntaxError(s)
 	}
 
@@ -146,6 +135,8 @@ func FromInt(n int64) Decimal {
 func New(unscaled int64, scale int32) Decimal {
 	return Decimal{big.NewInt(unscaled), max(scale, 0)}
 }
+
+var ten = big.NewInt(10)
 
 func pow10(n int) *big.Int {
 	return new(big.Int).Exp(ten, big.NewInt(int64(n)), nil)

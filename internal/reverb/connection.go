@@ -100,7 +100,7 @@ func (o *outbox) send(f frame) {
 	case o.state != outboxOpen:
 	case len(o.queue) >= outboxCapacity:
 		o.state, o.queue = outboxEnded, nil
-		// Cut short the write the writer is stuck in...
+		// Cut short the write the writer is stuck in.
 		if o.conn != nil {
 			_ = o.conn.SetWriteDeadline(time.Now())
 		}
@@ -200,7 +200,7 @@ func (s *server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.open.done(out)
-	// The handshake's answer goes out with the first messages...
+	// The handshake's answer goes out with the first messages.
 	out.send(frame(accept))
 
 	a := s.byKey(r.PathValue("key"))
@@ -212,7 +212,7 @@ func (s *server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if failure != 0 {
-		// Tell the browser why the server won't serve it, then close...
+		// Tell the browser why the server won't serve it, then close.
 		out.send(failure.frame())
 		out.close()
 		<-c.written
@@ -258,11 +258,9 @@ func (c *connection) read() {
 	for {
 		text, err := c.frames.next()
 		if err != nil {
-			var protocol protocolError
-			switch {
-			case errors.Is(err, errPeerClosed):
+			if errors.Is(err, errPeerClosed) {
 				final = closeFrame
-			case errors.As(err, &protocol):
+			} else if protocol, ok := errors.AsType[protocolError](err); ok {
 				final = closing(protocol.code)
 			}
 			break
@@ -321,15 +319,14 @@ func (c *connection) drain(w *bufio.Writer) bool {
 	}
 }
 
-// flush writes frames to the connection.
 func (c *connection) flush(w *bufio.Writer, frames []frame) bool {
 	// Moving the deadline costs as much as a small write, so it moves at most
-	// once a second, which leaves each write nine to ten seconds...
+	// once a second, which leaves each write nine to ten seconds.
 	if now := time.Now(); c.deadline.Sub(now) < writeTimeout-time.Second {
 		c.deadline = now.Add(writeTimeout)
 		_ = c.conn.SetWriteDeadline(c.deadline)
 		// An outbox that overflowed since cut its deadline short, which the
-		// line above may have undone...
+		// line above may have undone.
 		if c.out.dropped() {
 			return false
 		}

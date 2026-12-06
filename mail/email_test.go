@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	netmail "net/mail"
 	"os"
 	"path/filepath"
@@ -55,36 +56,21 @@ func readPart(t *testing.T, header map[string][]string, body io.Reader) part {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, _ := io.ReadAll(child)
-			p.parts = append(p.parts, decodePart(t, child.Header, raw))
+			p.parts = append(p.parts, readPart(t, child.Header, child))
 		}
 		return p
 	}
-	raw, _ := io.ReadAll(body)
-	p.body = string(raw)
-	return p
-}
-
-func decodePart(t *testing.T, header map[string][]string, raw []byte) part {
-	t.Helper()
-	p := readPart(t, header, strings.NewReader(string(raw)))
-	if p.parts != nil {
-		return p
-	}
-	switch strings.Join(header["Content-Transfer-Encoding"], "") {
+	switch get("Content-Transfer-Encoding") {
 	case "base64":
-		decoded, err := io.ReadAll(base64Reader(p.body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.body = string(decoded)
+		body = base64.NewDecoder(base64.StdEncoding, body)
 	case "quoted-printable":
-		decoded, err := io.ReadAll(qpReader(p.body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.body = string(decoded)
+		body = quotedprintable.NewReader(body)
 	}
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.body = string(raw)
 	return p
 }
 

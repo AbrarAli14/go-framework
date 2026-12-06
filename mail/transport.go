@@ -43,7 +43,6 @@ func (t LogTransport) Send(ctx context.Context, email *Email) error {
 	return nil
 }
 
-// named is a mailer of a failover mailer.
 type named struct {
 	name      string
 	transport Transport

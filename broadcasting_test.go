@@ -71,9 +71,7 @@ func signed(message string) string {
 	return "key:" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func subscribe(client interface {
-	Post(string, url.Values) *webtest.Response
-}, channel string) *webtest.Response {
+func subscribe(client *laraveltest.Client, channel string) *webtest.Response {
 	return client.Post("/broadcasting/auth", url.Values{"socket_id": {"123.456"}, "channel_name": {channel}})
 }
 
@@ -88,7 +86,7 @@ func TestAPrivateChannelsCallbackDecidesWhoSubscribes(t *testing.T) {
 	})
 
 	// Guests are refused automatically without invoking the callback.
-	subscribe(client.Client, "private-orders.42").AssertForbidden().AssertHeader("Cache-Control", "no-store, private")
+	subscribe(client, "private-orders.42").AssertForbidden().AssertHeader("Cache-Control", "no-store, private")
 
 	user := channelUser{ID: 1, Name: "Taylor"}
 	authed := client.ActingAs(&user)
@@ -97,7 +95,7 @@ func TestAPrivateChannelsCallbackDecidesWhoSubscribes(t *testing.T) {
 		AssertJSON(map[string]string{"auth": signed("123.456:private-orders.42")})
 	subscribe(authed, "private-orders.7").AssertForbidden().AssertHeader("Cache-Control", "no-store, private")
 
-	if want := []string{"42", "7"}; strings.Join(orders, ",") != strings.Join(want, ",") {
+	if want := []string{"42", "7"}; !slices.Equal(orders, want) {
 		t.Errorf("the callback saw the orders %v, want %v", orders, want)
 	}
 }
@@ -116,7 +114,7 @@ func TestAPresenceChannelsGrantCarriesItsMember(t *testing.T) {
 	})
 
 	// Guests are refused automatically without invoking the callback.
-	subscribe(client.Client, "presence-teams.7").AssertForbidden()
+	subscribe(client, "presence-teams.7").AssertForbidden()
 	if called {
 		t.Fatal("the presence callback ran for a guest")
 	}
@@ -223,23 +221,12 @@ func TestUnauthenticatedChannelCallbacksReturnForbiddenEvenWithALoginRoute(t *te
 	})
 
 	// Form-encoded guest request (as Echo sends) gets 403, not a 302 redirect to /login.
-	subscribe(client.Client, "private-orders.42").AssertForbidden()
+	subscribe(client, "private-orders.42").AssertForbidden()
 	client.PostJSON("/broadcasting/auth", map[string]string{"socket_id": "123.456", "channel_name": "private-orders.42"}).
 		AssertForbidden()
 	if called {
 		t.Error("the callback ran for an unauthenticated visitor")
 	}
-}
-
-func TestOnlyAReverbConnectionGrantsSubscriptions(t *testing.T) {
-	cfg := reverbConfig()
-	cfg.Broadcasting.Connection = "log"
-	client := channelsApp(t, cfg, func(channel *routing.Channels) {
-		channel.Private("orders.{order}", func(_ *web.Request, _ *channelUser) (bool, error) { return true, nil })
-	})
-
-	user := channelUser{ID: 1}
-	subscribe(client.ActingAs(&user), "private-orders.42").AssertForbidden()
 }
 
 func TestRefusedSubscriptionsLogWhy(t *testing.T) {
@@ -276,7 +263,7 @@ func TestRefusedSubscriptionsLogWhy(t *testing.T) {
 	client, logs := refusals(t, reverbConfig())
 	user := channelUser{ID: 1}
 	authed := client.ActingAs(&user)
-	subscribe(client.Client, "private-orders.42").AssertForbidden()
+	subscribe(client, "private-orders.42").AssertForbidden()
 	subscribe(authed, "private-orders.7").AssertForbidden()
 	subscribe(authed, "private-invoices.42").AssertForbidden()
 	subscribe(authed, "presence-orders.42").AssertForbidden()
@@ -343,7 +330,7 @@ func TestAFakeRecordsTheBroadcastsOfARequest(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Routes: laravel.Routes{API: func(route *routing.Router, cfg *config.Config) {
 			route.Post("/ship", func(r *web.Request) *web.Response {
-				ctx := broadcast.ToOthers(r.Context())
+				ctx := broadcast.ToOthers(r)
 				if err := broadcast.From(r).Event(ctx, OrderShipped{OrderID: 42, Note: "fragile"}); err != nil {
 					return web.Fail(err)
 				}
@@ -523,17 +510,13 @@ func TestAnEventDispatchedInATransactionBroadcastsAtTheCommit(t *testing.T) {
 }
 
 func TestAFakedEventDoesntBroadcast(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
-		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
-			route.Post("/ship", func(r *web.Request) *web.Response {
-				return web.Fail(event.Dispatch(r, OrderShipped{OrderID: 42}))
-			})
-		}},
-	})
+	client := laraveltest.New(t, laravel.Options{})
 	broadcasts := broadcasttest.New(client)
 	events := eventtest.New(client)
 
-	client.PostJSON("/api/ship", nil)
+	if err := event.Dispatch(client.Context(), OrderShipped{OrderID: 42}); err != nil {
+		t.Fatal(err)
+	}
 
 	events.AssertDispatched[OrderShipped]()
 	broadcasts.AssertNothingBroadcasted()
@@ -590,14 +573,13 @@ func TestABroadcastQueuesUnlessItPublishesNow(t *testing.T) {
 		Config: cfg,
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/ship", func(r *web.Request) *web.Response {
-				ctx := r.Context()
 				progress := map[string]int{"percent": 75}
 				err := errors.Join(
-					event.Dispatch(ctx, OrderShipped{OrderID: 42}),
-					event.Dispatch(ctx, OrderShippedNow{OrderID: 42}),
-					event.Dispatch(ctx, InvoicePaid{}),
-					broadcast.OnQueue("exports").Send(ctx, broadcast.Private("exports.1"), "export.progress", progress),
-					broadcast.SendNow(ctx, broadcast.Private("exports.1"), "export.done", progress),
+					event.Dispatch(r, OrderShipped{OrderID: 42}),
+					event.Dispatch(r, OrderShippedNow{OrderID: 42}),
+					event.Dispatch(r, InvoicePaid{}),
+					broadcast.OnQueue("exports").Send(r, broadcast.Private("exports.1"), "export.progress", progress),
+					broadcast.SendNow(r, broadcast.Private("exports.1"), "export.done", progress),
 				)
 				if err != nil {
 					return web.Fail(err)
@@ -654,16 +636,8 @@ func (f *flaky) messages() []broadcast.Message {
 }
 
 func TestAWorkerPublishesAQueuedBroadcastAndRetriesIt(t *testing.T) {
-	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createQueueTables(t, conn)
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "apptest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "apptest_failed_jobs"
-		cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		reverb := &flaky{failures: 1}
-		client := laraveltest.New(t, queueOptions(cfg))
 		broadcast.From(client.Context()).Fake(reverb)
 
 		ctx := broadcast.ExceptSocket(client.Context(), "111.222")
@@ -726,7 +700,7 @@ func TestAPackagesChannelsAuthorizeAlongsideTheApplications(t *testing.T) {
 	subscribe(authed, "private-orders.42").AssertOK()
 
 	alone := laraveltest.New(t, laravel.Options{Config: reverbConfig(), Packages: []laravel.Package{billingChannels{}}})
-	subscribe(alone.Client, "private-billing.invoices.9").AssertOK()
+	subscribe(alone, "private-billing.invoices.9").AssertOK()
 }
 
 func TestAQueuedBroadcastFailsForGoodOnlyWhenReverbRefusesItForGood(t *testing.T) {

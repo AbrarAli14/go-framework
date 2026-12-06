@@ -278,7 +278,6 @@ func (r *Runner) execCmd(ctx context.Context, cmd *Command, out *output) *exec.C
 	return process
 }
 
-// environment returns the variables that cmd's process starts with.
 func environment(cmd *Command) []string {
 	env := []string{}
 	if cmd.InheritEnv {
@@ -288,7 +287,8 @@ func environment(cmd *Command) []string {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(cmd.UnsetEnv, name)
 	})
-	// os/exec keeps the last value of a name that appears twice...
+	// os/exec keeps the last value of a name that appears twice, so these
+	// replace inherited values.
 	for _, name := range slices.Sorted(maps.Keys(cmd.Env)) {
 		env = append(env, name+"="+cmd.Env[name])
 	}
@@ -296,7 +296,6 @@ func environment(cmd *Command) []string {
 	return env
 }
 
-// finish returns the result or the error of a process that has exited.
 func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, killed bool, stopped error) (*Result, error) {
 	if state == nil {
 		return nil, fmt.Errorf("process: can't wait for `%s`: %w", cmd, waitErr)

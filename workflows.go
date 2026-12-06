@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/console"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/terminal"
+	"go.laravel.com/str"
 	"go.laravel.com/workflow"
 )
 
@@ -60,7 +61,6 @@ func newWorkflows(b base, packages *Registrar, options Options) (*workflow.Workf
 	return workflows, errors.Join(storeErr, err)
 }
 
-// workflowCommands are the workflow:* commands.
 func workflowCommands() []Command {
 	return []Command{
 		&workflowListCommand{},
@@ -242,7 +242,6 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 	return nil
 }
 
-// showRun prints a run's fields, one per line.
 func showRun(c *console.Console, run workflow.RunRecord) {
 	c.Line("Run       " + string(run.ID))
 	c.Line("Workflow  " + jobLabel(run.Workflow))
@@ -275,7 +274,6 @@ func showRun(c *console.Console, run workflow.RunRecord) {
 	}
 }
 
-// showEntries prints a run's journal as a table.
 func showEntries(c *console.Console, entries []workflow.Entry) {
 	rows := make([][]string, len(entries))
 	for i, entry := range entries {
@@ -384,10 +382,7 @@ func (k *workflowCancelCommand) Run(ctx context.Context, c *console.Console) err
 			return nil
 		}
 		if !k.force {
-			question := fmt.Sprintf("Cancel %d workflow runs?", len(ids))
-			if len(ids) == 1 {
-				question = "Cancel 1 workflow run?"
-			}
+			question := fmt.Sprintf("Cancel %d workflow %s?", len(ids), str.Plural("run", len(ids)))
 			confirmed, err := c.Confirm(ctx, question, false)
 			if err != nil {
 				return err
@@ -432,16 +427,14 @@ func (*workflowRecoverCommand) Description() string { return "Wake overdue workf
 
 func (*workflowRecoverCommand) Run(ctx context.Context, c *console.Console) error {
 	woken, err := workflow.From(ctx).Recover(ctx)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case woken == 0:
-		c.Info("No overdue workflow runs found.")
-	case woken == 1:
-		c.Success("1 workflow run woken.")
-	default:
-		c.Successf("%d workflow runs woken.", woken)
 	}
+	if woken == 0 {
+		c.Info("No overdue workflow runs found.")
+		return nil
+	}
+	c.Successf("%d workflow %s woken.", woken, str.Plural("run", woken))
 
 	return nil
 }
@@ -458,19 +451,15 @@ func (p *workflowPruneCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (p *workflowPruneCommand) Run(ctx context.Context, c *console.Console) error {
-	store := workflow.From(ctx).Store()
-	now := scope.Now(ctx)
-	deleted, err := store.Prune(ctx, now.Add(-time.Duration(p.hours)*time.Hour))
-	switch {
-	case err != nil:
+	deleted, err := workflow.From(ctx).Store().Prune(ctx, scope.Now(ctx).Add(-time.Duration(p.hours)*time.Hour))
+	if err != nil {
 		return err
-	case deleted == 0:
-		c.Info("No finished workflow runs found.")
-	case deleted == 1:
-		c.Success("1 workflow run deleted.")
-	default:
-		c.Successf("%d workflow runs deleted.", deleted)
 	}
+	if deleted == 0 {
+		c.Info("No finished workflow runs found.")
+		return nil
+	}
+	c.Successf("%d workflow %s deleted.", deleted, str.Plural("run", int(deleted)))
 
 	return nil
 }

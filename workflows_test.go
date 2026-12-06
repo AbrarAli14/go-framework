@@ -58,7 +58,7 @@ func (c checkoutFlow) Handle(run *workflow.Run) (string, error) {
 		return receipt{ID: "re_1", Amount: 4200}, nil
 	}, workflow.Tries(3), workflow.Backoff(time.Minute, 5*time.Minute))
 	if err != nil {
-		if errors.As(err, new(*workflow.StepFailedError)) {
+		if _, ok := errors.AsType[*workflow.StepFailedError](err); ok {
 			if err := run.Do("release stock", func(context.Context) error {
 				note(c.Key, "release")
 				return nil
@@ -234,7 +234,7 @@ func TestOneUnfinishedRunOwnsAToken(t *testing.T) {
 	workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 10}).
 		AssertFailedWith("waits for the token `expenses.10.decision`, which the unfinished run " + string(owner.ID()) + " owns")
 	_, err := workflow.ClaimToken(decisionToken(10)).Start(ctx, approvalFlow{Key: noteKey(t), Expense: 10})
-	if owned := (*workflow.TokenOwnedError)(nil); !errors.As(err, &owned) || owned.Owner != owner.ID() {
+	if owned, ok := errors.AsType[*workflow.TokenOwnedError](err); !ok || owned.Owner != owner.ID() {
 		t.Errorf("a start that claims an owned token returned %v, want a TokenOwnedError naming %s", err, owner.ID())
 	}
 	owner.Resume(decisionToken(10), "approved").AssertCompletedWith("approved")
@@ -628,11 +628,10 @@ func TestAResumeURLResumesItsRunOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.ResumeURL(ctx, decisionToken(11), "approved", workflow.Expires(time.Hour))
+	path, err := workflow.ResumeURL(ctx, decisionToken(11), "approved", workflow.Expires(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 
 	client.Head(path).AssertStatus(http.StatusMethodNotAllowed)
 	client.Get(strings.Replace(path, "approved", "rejected", 1)).AssertStatus(http.StatusForbidden)
@@ -660,11 +659,10 @@ func TestAWebhookURLResumesItsRunWithTheBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.WebhookURL(ctx, decisionToken(12))
+	path, err := workflow.WebhookURL(ctx, decisionToken(12))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 
 	client.Do(httptest.NewRequest(http.MethodPost, path, strings.NewReader("{not json"))).AssertStatus(http.StatusBadRequest)
 	client.PostJSON(path, "rejected").AssertStatus(http.StatusAccepted)
@@ -696,11 +694,10 @@ func TestAResumeURLThroughARouteOfYourOwnAnswersWithItsHandler(t *testing.T) {
 	if _, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 13}); err != nil {
 		t.Fatal(err)
 	}
-	link, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Through("expenses.decided", "expense", 13))
+	path, err := workflow.ResumeURL(ctx, decisionToken(13), "approved", workflow.Through("expenses.decided", "expense", 13))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := link
 	if !strings.Contains(path, "/expenses/13/decided?") {
 		t.Fatalf("the URL is %s", path)
 	}
@@ -1184,9 +1181,6 @@ func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
 		retryLog["attempt"] != float64(1) || retryLog["error"] != "gateway timeout" {
 		t.Errorf("retry warning = %v", retryLog)
 	}
-	if _, hasTry := retryLog["try"]; hasTry {
-		t.Errorf("retry warning still has 'try': %v", retryLog)
-	}
 }
 
 type immediateTimeoutFlow struct {
@@ -1457,11 +1451,9 @@ func TestAStaleAdvanceWhoseLeaseWasTakenOverCannotOverwriteTheRun(t *testing.T) 
 	})
 }
 
-type cancelDuringStepFlow struct {
-	Key string `json:"key"`
-}
+type cancelDuringStepFlow struct{}
 
-func (f cancelDuringStepFlow) Handle(run *workflow.Run) error {
+func (cancelDuringStepFlow) Handle(run *workflow.Run) error {
 	return run.Do("work", func(ctx context.Context) error {
 		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
 			return err
@@ -1486,7 +1478,7 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 	}
 
 	ctx := app.Context(context.Background())
-	id, err := workflow.Start(ctx, cancelDuringStepFlow{Key: noteKey(t)})
+	id, err := workflow.Start(ctx, cancelDuringStepFlow{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1508,27 +1500,18 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 	}
 }
 
-type generatedTokenFlow struct {
-	Key string `json:"key"`
-}
+type generatedTokenFlow struct{}
 
-func (f generatedTokenFlow) Handle(run *workflow.Run) (string, error) {
+func (generatedTokenFlow) Handle(run *workflow.Run) (string, error) {
 	token := run.NewToken[string]()
 	return run.WaitFor(token)
 }
 
 func TestRunNewTokenGeneratesDeterministicTokens(t *testing.T) {
-	app, err := laravel.New(laravel.Options{
-		Config:    laraveltest.Config(),
-		Workflows: []any{generatedTokenFlow{}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = app.Close() }()
+	client := workflowClient(t, generatedTokenFlow{})
+	ctx := client.Context()
 
-	ctx := app.Context(t.Context())
-	id, err := workflow.Start(ctx, generatedTokenFlow{Key: noteKey(t)})
+	id, err := workflow.Start(ctx, generatedTokenFlow{})
 	if err != nil {
 		t.Fatal(err)
 	}

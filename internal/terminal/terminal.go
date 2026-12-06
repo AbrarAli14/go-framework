@@ -63,8 +63,7 @@ func terminalFile(w io.Writer) (*os.File, bool) {
 	return file, ok && term.IsTerminal(int(file.Fd()))
 }
 
-// A Tone is a role in console output, each with one Tailwind shade. Laravel
-// for Rust's console uses the same shades.
+// A Tone is a role in console output, each with one Tailwind shade.
 type Tone int
 
 const (

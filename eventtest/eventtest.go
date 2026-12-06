@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 
 	"go.laravel.com/event"
@@ -35,20 +34,18 @@ type Fake struct {
 	t      testing.TB
 	only   []reflect.Type
 	except []reflect.Type
-
-	mu     sync.Mutex
-	events []any
+	events fake.List[any]
 }
 
 // Option configures which event types a [Fake] records.
-type Option func(r *Fake)
+type Option func(f *Fake)
 
 // Only restricts a [Fake] to record only events matching the concrete types of
 // the given values, such as eventtest.Only(events.OrderPlaced{}). Events of
 // other types still run their listeners and are not recorded.
 func Only(events ...any) Option {
-	return func(r *Fake) {
-		r.only = append(r.only, types(events)...)
+	return func(f *Fake) {
+		f.only = append(f.only, types(events)...)
 	}
 }
 
@@ -56,8 +53,8 @@ func Only(events ...any) Option {
 // Excluded events run their listeners as usual, while all other events are
 // recorded.
 func Except(events ...any) Option {
-	return func(r *Fake) {
-		r.except = append(r.except, types(events)...)
+	return func(f *Fake) {
+		f.except = append(f.except, types(events)...)
 	}
 }
 
@@ -70,39 +67,36 @@ func Except(events ...any) Option {
 // fails the test if an event fake is already installed, and panics if
 // client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }, with ...Option) *Fake {
-	r := &Fake{}
+	f := &Fake{}
 	for _, option := range with {
-		option(r)
+		option(f)
 	}
-	r.t = fake.Install(client, "eventtest.New", "keep the fake that call returned, and assert on it", func(app interface{ Events() *event.Dispatcher }) bool {
-		return app.Events().Fake(r)
+	f.t = fake.Install(client, "eventtest.New", "keep the fake that call returned, and assert on it", func(app interface{ Events() *event.Dispatcher }) bool {
+		return app.Events().Fake(f)
 	})
 
-	return r
+	return f
 }
 
 // Records reports whether the fake intercepts and records events of event's
 // concrete type, based on any [Only] and [Except] options.
-func (r *Fake) Records(event any) bool {
+func (f *Fake) Records(event any) bool {
 	t := reflect.TypeOf(event)
 
-	return (len(r.only) == 0 || slices.Contains(r.only, t)) && !slices.Contains(r.except, t)
+	return (len(f.only) == 0 || slices.Contains(f.only, t)) && !slices.Contains(f.except, t)
 }
 
 // Record stores a dispatched event in the fake.
-func (r *Fake) Record(event any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.events = append(r.events, event)
+func (f *Fake) Record(event any) {
+	f.events.Add(event)
 }
 
 // Dispatched returns all recorded events of type E in the order they were
 // dispatched. When E is an interface type, Dispatched returns every recorded
 // event that implements E.
-func (r *Fake) Dispatched[E any]() []E {
+func (f *Fake) Dispatched[E any]() []E {
 	var dispatched []E
-	for _, event := range r.recorded() {
+	for _, event := range f.events.All() {
 		if e, ok := event.(E); ok {
 			dispatched = append(dispatched, e)
 		}
@@ -117,59 +111,52 @@ func (r *Fake) Dispatched[E any]() []E {
 //
 //	dispatched.AssertDispatched[events.OrderPlaced]()
 //	dispatched.AssertDispatched(func(e events.OrderPlaced) bool { return e.Total == 2500 })
-func (r *Fake) AssertDispatched[E any](match ...func(E) bool) {
-	r.t.Helper()
+func (f *Fake) AssertDispatched[E any](match ...func(E) bool) {
+	f.t.Helper()
 
-	dispatched := r.Dispatched[E]()
+	dispatched := f.Dispatched[E]()
 	if len(matching(dispatched, match)) > 0 {
 		return
 	}
 	if len(match) > 0 && len(dispatched) > 0 {
-		r.t.Errorf("eventtest: expected a %s that matches, but none of the %d dispatched matches", name[E](), len(dispatched))
+		f.t.Errorf("eventtest: expected a %s that matches, but none of the %d dispatched matches", name[E](), len(dispatched))
 		return
 	}
-	r.t.Errorf("eventtest: expected a %s to be dispatched, but it wasn't. Dispatched: %s", name[E](), r.names())
+	f.t.Errorf("eventtest: expected a %s to be dispatched, but it wasn't. Dispatched: %s", name[E](), f.names())
 }
 
 // AssertDispatchedTimes fails the test unless events of type E were dispatched
 // the exact number of times given by times.
-func (r *Fake) AssertDispatchedTimes[E any](times int) {
-	r.t.Helper()
+func (f *Fake) AssertDispatchedTimes[E any](times int) {
+	f.t.Helper()
 
-	if dispatched := len(r.Dispatched[E]()); dispatched != times {
-		r.t.Errorf("eventtest: expected %s to be dispatched %d times, but it was dispatched %d", name[E](), times, dispatched)
+	if dispatched := len(f.Dispatched[E]()); dispatched != times {
+		f.t.Errorf("eventtest: expected %s to be dispatched %d times, but it was dispatched %d", name[E](), times, dispatched)
 	}
 }
 
 // AssertNotDispatched fails the test if any event of type E was dispatched.
 // When match functions are provided, it fails only if a dispatched event of
 // type E satisfies every match function.
-func (r *Fake) AssertNotDispatched[E any](match ...func(E) bool) {
-	r.t.Helper()
+func (f *Fake) AssertNotDispatched[E any](match ...func(E) bool) {
+	f.t.Helper()
 
-	if found := len(matching(r.Dispatched[E](), match)); found > 0 {
-		r.t.Errorf("eventtest: expected no %s to be dispatched, but %d were", name[E](), found)
+	if found := len(matching(f.Dispatched[E](), match)); found > 0 {
+		f.t.Errorf("eventtest: expected no %s to be dispatched, but %d were", name[E](), found)
 	}
 }
 
 // AssertNothingDispatched fails the test if the fake recorded any event.
-func (r *Fake) AssertNothingDispatched() {
-	r.t.Helper()
+func (f *Fake) AssertNothingDispatched() {
+	f.t.Helper()
 
-	if len(r.recorded()) > 0 {
-		r.t.Errorf("eventtest: expected no events to be dispatched. Dispatched: %s", r.names())
+	if len(f.events.All()) > 0 {
+		f.t.Errorf("eventtest: expected no events to be dispatched. Dispatched: %s", f.names())
 	}
 }
 
-func (r *Fake) recorded() []any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return slices.Clone(r.events)
-}
-
-func (r *Fake) names() string {
-	events := r.recorded()
+func (f *Fake) names() string {
+	events := f.events.All()
 	if len(events) == 0 {
 		return "nothing"
 	}

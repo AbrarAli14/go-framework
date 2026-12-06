@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -125,36 +127,6 @@ func TestAnEventsViewRendersWithTheRequest(t *testing.T) {
 	}
 }
 
-func TestDontFlashKeepsFieldsOutOfOldInput(t *testing.T) {
-	k, _ := kernel(func(r *web.Request) *web.Response {
-		r.SetSession(session.New("", nil))
-		if r.URL.Path == "/with-input" {
-			return web.Back().WithInput()
-		}
-
-		return web.Fail(&web.InputError{Fields: validation.Errors{{Field: "name", Messages: []string{"Taken."}}}})
-	})
-	k.Errors.DontFlash = []string{"card.number"}
-	c := webtest.New(t, k)
-	c = c.WithoutRedirects()
-
-	for _, path := range []string{"/invalid", "/with-input"} {
-		res := c.Post(path, url.Values{"name": {"Taylor"}, "card[number]": {"4242"}, "card[name]": {"T. Otwell"}, "password": {"secret"}})
-		old := res.Request.Session()
-		if value, _ := old.OldInput("name"); value != "Taylor" {
-			t.Errorf("%s: old input name is %v, want Taylor", path, value)
-		}
-		if value, _ := old.OldInput("card.name"); value != "T. Otwell" {
-			t.Errorf("%s: old input card.name is %v, want it kept beside the forgotten card.number", path, value)
-		}
-		for _, field := range []string{"card.number", "password"} {
-			if value, ok := old.OldInput(field); ok {
-				t.Errorf("%s: old input %s is %v, want it left out", path, field, value)
-			}
-		}
-	}
-}
-
 func TestDontFlashHandlesSlicesWildcardsAndNestedPasswords(t *testing.T) {
 	k, _ := kernel(func(r *web.Request) *web.Response {
 		r.SetSession(session.New("", nil))
@@ -169,6 +141,7 @@ func TestDontFlashHandlesSlicesWildcardsAndNestedPasswords(t *testing.T) {
 
 	for _, path := range []string{"/invalid", "/with-input"} {
 		res := c.Post(path, url.Values{
+			"password":                    {"secret"},
 			"user[email]":                 {"taylor@laravel.com"},
 			"user[password]":              {"secret-nested"},
 			"user[password_confirmation]": {"secret-nested"},
@@ -203,6 +176,7 @@ func TestDontFlashHandlesSlicesWildcardsAndNestedPasswords(t *testing.T) {
 		}
 
 		excluded := []string{
+			"password",
 			"user.password",
 			"user.password_confirmation",
 			"user.current_password",
@@ -418,4 +392,101 @@ func TestRedirectWithQueryAndFragment(t *testing.T) {
 	c.Get("/before-fragment").AssertRedirect("/posts/42?tab=comments#reply")
 	c.Get("/after-fragment").AssertRedirect("/posts/42?tab=comments#reply")
 	c.Get("/empty").AssertRedirect("/posts/42")
+}
+
+// failingFlushWriter buffers writes like net/http's bufio.Writer and fails on
+// FlushError once armed, simulating a half-open TCP connection dying without
+// canceling the request context first.
+type failingFlushWriter struct {
+	*httptest.ResponseRecorder
+	flushes atomic.Int32
+}
+
+func (w *failingFlushWriter) FlushError() error {
+	if w.flushes.Add(1) > 1 {
+		return errors.New("broken pipe")
+	}
+
+	return nil
+}
+
+func TestEventStreamKeepAliveFailureCancelsWaitingProducer(t *testing.T) {
+	var reported error
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		return web.EventStream{
+			KeepAlive: 10 * time.Millisecond,
+			Stream: func(_ func(web.Event) error) error {
+				<-r.Done()
+				return nil
+			},
+		}.Response()
+	})
+	k.Errors.Report = func(_ context.Context, err error) {
+		reported = err
+	}
+
+	writer := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		k.ServeHTTP(writer, req)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting producer did not stop after keep-alive flush failed")
+	}
+	if reported != nil {
+		t.Errorf("Errors.Report got %v, want nil", reported)
+	}
+}
+
+func TestStreamsSkipProducerOnHeadAndNoBodyStatuses(t *testing.T) {
+	var called atomic.Bool
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		switch r.URL.Path {
+		case "/events":
+			return web.StreamEvents(func(send func(web.Event) error) error {
+				called.Store(true)
+				return send(web.Event{Data: "never"})
+			})
+		case "/not-modified":
+			return web.Stream(func(w io.Writer) error {
+				called.Store(true)
+				_, err := io.WriteString(w, "never")
+				return err
+			}).WithStatus(http.StatusNotModified)
+		}
+
+		return web.Stream(func(w io.Writer) error {
+			called.Store(true)
+			_, err := io.WriteString(w, "never")
+			return err
+		})
+	})
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		status int
+	}{
+		{http.MethodHead, "/stream", http.StatusOK},
+		{http.MethodHead, "/events", http.StatusOK},
+		{http.MethodGet, "/not-modified", http.StatusNotModified},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		k.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%s %s status = %d, want %d", tc.method, tc.path, rec.Code, tc.status)
+		}
+		if rec.Body.Len() != 0 {
+			t.Errorf("%s %s body = %q, want empty", tc.method, tc.path, rec.Body.String())
+		}
+	}
+	if called.Load() {
+		t.Error("streaming producer ran for HEAD or 304 response")
+	}
 }

@@ -27,35 +27,22 @@ var (
 // and uint64 values exceeding math.MaxInt64 (which database/sql rejects) return
 // false.
 func QueryValue(f validation.Field) (any, bool) {
-	if bound, ok := f.Bound(); ok {
-		if isScalar(bound) && !isUnsupportedUint(bound) && !isNonFiniteFloat(bound) {
-			return bound, true
+	value, ok := f.Bound()
+	if ok {
+		ok = isScalar(value)
+	} else if typ := f.Type(); typ == nil || typ.Kind() == reflect.Interface {
+		value = f.Value
+		switch value.(type) {
+		case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64,
+			float32, float64, bool, numeric.Decimal, time.Time, date.Date:
+			ok = true
 		}
+	}
+	if !ok || isUnsupportedUint(value) || isNonFiniteFloat(value) {
 		return nil, false
 	}
 
-	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
-		return nil, false
-	}
-
-	switch v := f.Value.(type) {
-	case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, bool, numeric.Decimal, time.Time, date.Date:
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return nil, false
-		}
-	case float32:
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return nil, false
-		}
-	default:
-		return nil, false
-	}
-	if isUnsupportedUint(f.Value) {
-		return nil, false
-	}
-
-	return f.Value, true
+	return value, true
 }
 
 func isNonFiniteFloat(value any) bool {

@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -26,13 +27,16 @@ func (c *Client) resolve(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(expanded)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("httpclient: the URL %s isn't valid: %w", redact(expanded), err)
+		if c.redactURL {
+			err = withoutURL(err)
+		}
+		return nil, fmt.Errorf("httpclient: the URL %s isn't valid: %w", c.redactRawURL(expanded), err)
 	case u.Scheme == "" && c.baseURL == "":
-		return nil, fmt.Errorf("httpclient: the URL %s isn't absolute, and the client has no base URL", redact(expanded))
+		return nil, fmt.Errorf("httpclient: the URL %s isn't absolute, and the client has no base URL", c.redactRawURL(expanded))
 	case u.Scheme != "http" && u.Scheme != "https":
-		return nil, fmt.Errorf("httpclient: the URL %s must start with http:// or https://", redact(expanded))
+		return nil, fmt.Errorf("httpclient: the URL %s must start with http:// or https://", c.redactRawURL(expanded))
 	case u.Host == "":
-		return nil, fmt.Errorf("httpclient: the URL %s has no host", redact(expanded))
+		return nil, fmt.Errorf("httpclient: the URL %s has no host", c.redactRawURL(expanded))
 	}
 	if len(c.query) > 0 {
 		u.RawQuery = strings.Trim(u.RawQuery+"&"+c.query.Encode(), "&")
@@ -127,4 +131,50 @@ func redact(rawURL string) string {
 	}
 
 	return rawURL
+}
+
+// withoutURL returns the error that a [*url.Error] wraps, without the URL
+// it repeats.
+func withoutURL(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr.Err
+	}
+
+	return err
+}
+
+// originURL returns u with only its scheme and host, omitting credentials,
+// path, query string, and fragment when the URL itself carries a secret.
+func originURL(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+// formatURL returns u for logs and errors, keeping only its scheme and host
+// when redactPath is true.
+func formatURL(u *url.URL, redactPath bool) string {
+	if u == nil {
+		return ""
+	}
+	if redactPath {
+		return originURL(u)
+	}
+
+	return redact(u.String())
+}
+
+func (c *Client) displayURL(u *url.URL) string {
+	return formatURL(u, c.redactURL)
+}
+
+// redactRawURL redacts an unvalidated URL string for resolve errors, keeping
+// only its scheme and host (or "[redacted]") when c redacts URLs.
+func (c *Client) redactRawURL(rawURL string) string {
+	if !c.redactURL {
+		return redact(rawURL)
+	}
+	if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
+		return originURL(u)
+	}
+
+	return "[redacted]"
 }

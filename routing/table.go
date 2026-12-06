@@ -105,7 +105,7 @@ type host struct {
 	prefixes  map[string]bool
 	// fallback is the one without a prefix. It stays out of the mux, which
 	// would answer a path that isn't clean, such as /a//b, with a redirect.
-	fallback web.Handler
+	fallback *match
 }
 
 func newHost(pattern string, domain *domain) *host {
@@ -160,7 +160,7 @@ func (d *dispatcher) addFallback(route *Route) error {
 		switch {
 		case prefix == "/{$}":
 			if host.fallback == nil {
-				host.fallback = matched.handler
+				host.fallback = matched
 			}
 		case !host.prefixes[prefix]:
 			host.prefixes[prefix] = true
@@ -304,23 +304,16 @@ func (p *probe) WriteHeader(int)             {}
 // path does answer. Serving the mux is what fills the request's path values.
 func find(mux *http.ServeMux, r *http.Request) (matched *match, allowed []string) {
 	p := probePool.Get().(*probe)
+	defer probePool.Put(p)
 	p.matched = nil
-	if p.header != nil {
-		clear(p.header)
-	}
+	clear(p.header)
 	mux.ServeHTTP(p, r)
-	matched = p.matched
-	if matched != nil {
-		probePool.Put(p)
-		return matched, nil
+	if p.matched != nil {
+		return p.matched, nil
 	}
-
-	if p.header != nil {
-		if allow := p.header.Get("Allow"); allow != "" {
-			allowed = strings.Split(allow, ", ")
-		}
+	if allow := p.header.Get("Allow"); allow != "" {
+		allowed = strings.Split(allow, ", ")
 	}
-	probePool.Put(p)
 
 	return nil, allowed
 }
@@ -341,37 +334,14 @@ func (m hostMatch) serve(r *web.Request, handler web.Handler) *web.Response {
 }
 
 func (d *dispatcher) dispatch(r *web.Request) *web.Response {
-	if len(d.hosts) == 0 {
-		matched, methods := find(d.anyHost.mux, r.Request)
-		if matched != nil {
-			return matched.handler(r)
-		}
-		if len(methods) > 0 {
-			return methodNotAllowed(r, methods, answersJSON(d.anyHost.mux, r.Request, methods))
-		}
-		if res := d.file(r); res != nil {
-			return res
-		}
-		if res := d.assets.serve(r); res != nil {
-			return res
-		}
-		if matched, _ := find(d.anyHost.fallbacks, r.Request); matched != nil {
-			return matched.handler(r)
-		}
-		if d.anyHost.fallback != nil {
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
-
-			return d.anyHost.fallback(r)
-		}
-
-		return web.Abort(http.StatusNotFound)
-	}
-
-	hostname := r.Hostname()
-	hosts := make([]hostMatch, 0, len(d.hosts)+1)
-	for _, host := range d.hosts {
-		if params, ok := host.domain.match(hostname); ok {
-			hosts = append(hosts, hostMatch{host, params})
+	var hostBuf [4]hostMatch
+	hosts := hostBuf[:0]
+	if len(d.hosts) > 0 {
+		hostname := r.Hostname()
+		for _, host := range d.hosts {
+			if params, ok := host.domain.match(hostname); ok {
+				hosts = append(hosts, hostMatch{host, params})
+			}
 		}
 	}
 	hosts = append(hosts, hostMatch{host: d.anyHost})
@@ -399,14 +369,26 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 		return res
 	}
 	for _, host := range hosts {
-		if matched, _ := find(host.fallbacks, r.Request); matched != nil {
-			return host.serve(r, matched.handler)
+		matched, _ := find(host.fallbacks, r.Request)
+		fromRoot := matched == nil && host.fallback != nil
+		if fromRoot {
+			matched = host.fallback
 		}
-		if host.fallback != nil {
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+		if matched == nil {
+			continue
+		}
+		// Only GET and HEAD reach a fallback. Other methods skip its
+		// middleware, such as CSRF protection, but keep its JSON errors.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			r.SetRoute(web.Route{JSON: matched.route.json})
 
-			return host.serve(r, host.fallback)
+			return web.Abort(http.StatusNotFound)
 		}
+		if fromRoot {
+			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+		}
+
+		return host.serve(r, matched.handler)
 	}
 
 	return web.Abort(http.StatusNotFound)
@@ -416,9 +398,9 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 // the other methods answers its errors as JSON, so the 405 can be JSON too.
 func answersJSON(mux *http.ServeMux, r *http.Request, methods []string) bool {
 	return slices.ContainsFunc(methods, func(method string) bool {
-		other := r.WithContext(r.Context())
+		other := *r
 		other.Method = method
-		matched, _ := find(mux, other)
+		matched, _ := find(mux, &other)
 
 		return matched != nil && matched.route.json
 	})

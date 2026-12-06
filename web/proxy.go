@@ -182,15 +182,7 @@ func isValidHost(value string) bool {
 		return true
 	}
 
-	digits := strings.TrimPrefix(port, ":")
-	if !strings.HasPrefix(port, ":") || len(digits) < 1 || len(digits) > 5 {
-		return false
-	}
-	for _, char := range []byte(digits) {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
+	digits, colon := strings.CutPrefix(port, ":")
 
-	return true
+	return colon && len(digits) >= 1 && len(digits) <= 5 && strings.Trim(digits, "0123456789") == ""
 }

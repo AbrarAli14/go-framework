@@ -79,12 +79,10 @@ func (s *MemoryStore) otherOwner(token string, id RunID) (RunID, bool) {
 	return o.run, true
 }
 
-// releaseTokens gives up the run's tokens.
 func (s *MemoryStore) releaseTokens(id RunID) {
 	maps.DeleteFunc(s.owners, func(_ string, o owner) bool { return o.run == id })
 }
 
-// forgetValues deletes the values the run keeps.
 func (s *MemoryStore) forgetValues(id RunID) {
 	maps.DeleteFunc(s.values, func(k keptKey, _ []string) bool { return k.run == id })
 }

@@ -75,7 +75,6 @@ func (n *Notifier) Deliver(ctx context.Context, channel string, data []byte) err
 	return c.deliver(ctx, data)
 }
 
-// queueDelivery queues one notifiable's message on one channel.
 func (n *Notifier) queueDelivery(ctx context.Context, d delivery) error {
 	p := n.placement
 	if email, ok := d.message.(*mail.Email); ok {

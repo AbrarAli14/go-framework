@@ -24,10 +24,10 @@
 // the search's weights. Turbopuffer has no similarity threshold, so a search
 // with MinSimilarity returns an error. Every row of a namespace with a
 // vector attribute needs a vector, so a row without text to embed gets a
-// zero vector, which semantic searches rank last. For a model
-// that Laravel doesn't embed, TURBOPUFFER_EMBEDDING_MODEL names a model that
-// Turbopuffer embeds the text fields and the terms with, in an attribute
-// called embedding_input.
+// zero vector, which semantic searches rank last. For a model that Laravel
+// doesn't embed, TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer
+// embeds the text fields and the terms with, in an attribute called
+// embedding_input.
 //
 // Options merge into each query, and into each query of a hybrid search,
 // replacing Laravel's parameters of the same name.
@@ -317,11 +317,12 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 		query["rank_by"] = rankBy(index, request.Terms)
 	default:
 		var nearest []any
-		if index.Dimensions > 0 {
+		switch {
+		case index.Dimensions > 0:
 			nearest = []any{search.EmbeddingColumn, "ANN", request.Vector}
-		} else if e.settings.EmbeddingModel != "" {
+		case e.native(index):
 			nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
-		} else {
+		default:
 			return nil, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
 		}
 		if request.Mode == search.HybridSearch {
@@ -366,7 +367,7 @@ func rankBy(index *search.Index, terms string) any {
 }
 
 // orderBy returns the ranking of a search without terms: by its one order,
-// or by the key, ascending, as Scout's Turbopuffer engine lists them.
+// or by the key, ascending.
 func orderBy(index *search.Index, orders []search.Order) any {
 	order := search.Order{Column: index.Key.Column}
 	if len(orders) > 0 {
@@ -380,6 +381,25 @@ func orderBy(index *search.Index, orders []search.Order) any {
 	return []any{column, direction(order.Desc)}
 }
 
+func direction(desc bool) string {
+	if desc {
+		return "desc"
+	}
+
+	return "asc"
+}
+
+var filterOps = [...]string{
+	search.Equal:          "Eq",
+	search.NotEqual:       "NotEq",
+	search.Less:           "Lt",
+	search.LessOrEqual:    "Lte",
+	search.Greater:        "Gt",
+	search.GreaterOrEqual: "Gte",
+	search.In:             "In",
+	search.NotIn:          "NotIn",
+}
+
 // filters returns the Turbopuffer filter that keeps the documents passing
 // every filter, or nil without any. A filter on the key compares the
 // documents' ids.
@@ -390,7 +410,7 @@ func filters(index *search.Index, filters []search.Filter) any {
 		if attribute == index.Key.Column {
 			attribute = "id"
 		}
-		op := map[search.Op]string{search.Equal: "Eq", search.NotEqual: "NotEq", search.Less: "Lt", search.LessOrEqual: "Lte", search.Greater: "Gt", search.GreaterOrEqual: "Gte", search.In: "In", search.NotIn: "NotIn"}[f.Op]
+		op := filterOps[f.Op]
 		if f.Op == search.In || f.Op == search.NotIn {
 			all[i] = []any{attribute, op, f.Values}
 		} else {
@@ -486,13 +506,4 @@ func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
 	}
 
 	return res.Status != 404, nil
-}
-
-// direction returns Turbopuffer's name of an order's direction.
-func direction(desc bool) string {
-	if desc {
-		return "desc"
-	}
-
-	return "asc"
 }

@@ -332,6 +332,9 @@ func (a *agent) next(ctx context.Context) (*agentMessage, error) {
 			break
 		}
 		if ctx.Err() != nil {
+			if res != nil {
+				res.Body.Close()
+			}
 			return nil, ctx.Err()
 		}
 	}

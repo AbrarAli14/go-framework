@@ -55,7 +55,7 @@ func (s *server) signed(prefix string, maxBody int64, handle func(http.ResponseW
 			return
 		}
 		// A malformed pair doesn't stop the others being read, and the
-		// signature then decides...
+		// signature then decides.
 		query, _ := url.ParseQuery(r.URL.RawQuery)
 		path := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 		if !verify(a.settings.Secret, r.Method, path, query, body, time.Now().Unix()) {
@@ -383,10 +383,9 @@ func (e *fieldErrors) respond(w http.ResponseWriter) bool {
 	o := newObject(nil)
 	for _, field := range e.fields {
 		o.key(field)
+		o.b = append(o.b, '[')
 		for i, message := range e.messages[field] {
-			if i == 0 {
-				o.b = append(o.b, '[')
-			} else {
+			if i > 0 {
 				o.b = append(o.b, ',')
 			}
 			o.b = quote(o.b, message)

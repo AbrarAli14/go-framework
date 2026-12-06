@@ -96,13 +96,7 @@ func (f *updateProfile) Rules() validation.Rules {
 }
 
 func TestValidateUsesTheFormsRulesLabelsAndMessages(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[updateProfile](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	})
+	c := validateClient[updateProfile](t)
 
 	c.PostJSON("/", map[string]any{"age": "old", "nickname": "taylor_otwell"}).
 		AssertStatus(http.StatusUnprocessableEntity).
@@ -169,12 +163,7 @@ func (f *checkoutConfirmation) Rules() validation.Rules {
 }
 
 func TestValidateComparesTheBoundNestedField(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[checkoutConfirmation](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	})
+	c := validateClient[checkoutConfirmation](t)
 
 	c.PostJSON("/", map[string]any{
 		"shippingAddress":  map[string]any{"countryCode": "CA"},
@@ -203,13 +192,7 @@ type storeOrder struct {
 }
 
 func TestValueOfTheWrongTypeFailsAsARuleWithTheFormsMessages(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[storeOrder](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	})
+	c := validateClient[storeOrder](t)
 
 	c.PostJSON("/", map[string]any{"items": []any{map[string]any{"quantity": 2}, map[string]any{"quantity": "two"}, map[string]any{"quantity": 0}}}).
 		AssertStatus(http.StatusUnprocessableEntity).
@@ -236,13 +219,7 @@ func (f *signUp) Rules() validation.Rules {
 }
 
 func TestTheJSONErrorsFollowTheFormsFields(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[signUp](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	})
+	c := validateClient[signUp](t)
 
 	for range 5 {
 		body := c.PostJSON("/", map[string]any{}).AssertStatus(http.StatusUnprocessableEntity).Body
@@ -985,7 +962,7 @@ func TestValidationBypassPayloads(t *testing.T) {
 	c := validateClient[bypassForm](t)
 
 	// Special map keys (dots, asterisks, empty string, backslashes, slashes, tildes,
-	// and Laravel PHP placeholder names) must all be validated in JSON and form bodies.
+	// and placeholder names) must all be validated in JSON and form bodies.
 	for _, key := range []string{"a.b", "*", "", `\`, `1\`, "a/b", "a~1b", "__dot__", "__asterisk__"} {
 		c.PostJSON("/", map[string]any{
 			"users": map[string]any{
@@ -1008,7 +985,7 @@ func TestValidationBypassPayloads(t *testing.T) {
 	}).AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("users")
 
-	// Backslash keys in nested matrix (PHP's testPassingSlashVulnerability).
+	// Backslash keys in a nested matrix must not bypass validation.
 	c.PostBody("/", "application/json", []byte(`{"matrix":{"\\":["invalid"],"1\\":["invalid"]}}`)).
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid(`matrix.\.0`, `matrix.1\.0`)
@@ -1030,7 +1007,7 @@ func TestValidationBypassPayloads(t *testing.T) {
 			AssertInvalid("slice")
 	}
 
-	// Loose-comparison bypass payloads against rule.In (PHP #61146).
+	// Loose-comparison bypass payloads against rule.In.
 	for _, bad := range []string{" 1", "1 ", "\t1", "1\n", "01", "+1", "1.0", "1e0"} {
 		c.PostJSON("/", map[string]any{"choice": bad}).
 			AssertStatus(http.StatusUnprocessableEntity).
@@ -1150,8 +1127,7 @@ func TestValidateIntoAndQueryIntoAcceptInlineRules(t *testing.T) {
 			Name string `json:"name"`
 		}
 		if err := r.ValidateInInto("rename", &form, rule.Field(&form.Name, rule.Required)); err != nil {
-			var inputErr *web.InputError
-			if errors.As(err, &inputErr) {
+			if inputErr, ok := errors.AsType[*web.InputError](err); ok {
 				return web.Text(inputErr.Bag)
 			}
 			return web.Fail(err)
@@ -1179,4 +1155,29 @@ func TestValidateIntoAndQueryIntoAcceptInlineRules(t *testing.T) {
 	queryClient.GetJSON("/?status=open&page=3").AssertOK().AssertJSON(map[string]any{"page": 3, "status": "open"})
 	queryClient.GetJSON("/?status=open&page=0").AssertOK().AssertJSON(map[string]any{"page": 1, "status": "open"})
 	queryClient.GetJSON("/").AssertStatus(http.StatusBadRequest).AssertJSONPath("errors.status.0", "The status field is required.")
+}
+
+func TestValidateSeesNoFieldsInARequestWithoutABody(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var form struct {
+			Quantity int    `json:"quantity"`
+			Note     string `json:"note"`
+		}
+		err := r.ValidateInto(&form,
+			rule.Field(&form.Quantity, rule.Min(1)),
+			rule.Field(&form.Note, rule.Filled),
+		)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// A DELETE without a body reaches the handler with http.NoBody, as
+	// net/http serves any request that sends no body.
+	c.Delete("/").AssertNoContent()
+	c.PostJSON("/", map[string]any{}).AssertNoContent()
+	c.PostJSON("/", map[string]any{"quantity": 0, "note": ""}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("quantity", "note")
 }

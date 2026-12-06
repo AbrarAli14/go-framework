@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -71,8 +72,7 @@ func (s *BatchStore) create(ctx context.Context, spec *batchSpec) error {
 }
 
 func (s *BatchStore) insertMembers(ctx context.Context, batch BatchID, members []string) error {
-	for start := 0; start < len(members); start += batchChunk {
-		chunk := members[start:min(start+batchChunk, len(members))]
+	for chunk := range slices.Chunk(members, batchChunk) {
 		rows := make([]db.Values, len(chunk))
 		for i, member := range chunk {
 			rows[i] = db.Values{"batch_id": string(batch), "job_id": member, "status": string(memberPending)}
@@ -203,8 +203,7 @@ func (s *BatchStore) reach(ctx context.Context, id BatchID, failed bool, pending
 
 func (s *BatchStore) setStatus(ctx context.Context, id BatchID, members []string, from, to memberStatus) (int64, error) {
 	var moved int64
-	for start := 0; start < len(members); start += batchChunk {
-		chunk := members[start:min(start+batchChunk, len(members))]
+	for chunk := range slices.Chunk(members, batchChunk) {
 		n, err := db.Table(s.jobsTable).Where("batch_id", "=", string(id)).Where("status", "=", string(from)).
 			WhereIn("job_id", chunk).Update(ctx, db.Values{"status": string(to)})
 		if err != nil {

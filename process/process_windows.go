@@ -13,7 +13,7 @@ const shellProgram = "cmd"
 // shell runs script with cmd /S /C. cmd splits its own command line, so the
 // script goes as written, and /S strips only the quotes around it.
 func shell(ctx context.Context, script string) *exec.Cmd {
-	process := exec.CommandContext(ctx, "cmd")
+	process := exec.CommandContext(ctx, shellProgram)
 	process.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /S /C "` + script + `"`}
 
 	return process

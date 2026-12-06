@@ -23,6 +23,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -179,8 +180,7 @@ func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay t
 // PushBulk stores payloads on queue in batches so they are immediately
 // available to workers.
 func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
-	for start := 0; start < len(payloads); start += bulkJobs {
-		chunk := payloads[start:min(start+bulkJobs, len(payloads))]
+	for chunk := range slices.Chunk(payloads, bulkJobs) {
 		args := make([]any, 0, 2*len(chunk))
 		for _, payload := range chunk {
 			args = append(args, rand.Text(), payload)

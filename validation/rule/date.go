@@ -56,8 +56,11 @@ func DateFormat(layouts ...string) Check {
 		name: "date_format",
 		passes: func(f validation.Field) bool {
 			text, ok := stringValue(f.Value)
+			if !ok {
+				return false
+			}
 			for _, layout := range layouts {
-				if t, err := time.Parse(layout, text); ok && err == nil && t.Format(layout) == text {
+				if t, err := time.Parse(layout, text); err == nil && t.Format(layout) == text {
 					return true
 				}
 			}
@@ -103,7 +106,6 @@ func DateEquals(other any) Check {
 	return dated("date_equals", other, func(order int) bool { return order == 0 })
 }
 
-// A moment is a field's date or timestamp.
 type moment struct {
 	t       time.Time
 	instant bool
@@ -174,8 +176,6 @@ func fixedDated(name string, limit moment, label string, passes func(order int) 
 	}
 }
 
-// today returns a rule that compares a field's UTC calendar date with
-// today's.
 func today(name string, passes func(order int) bool) Check {
 	return Check{
 		name: name,

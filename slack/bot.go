@@ -112,7 +112,11 @@ func New(options Options) (*Bot, error) {
 		b.actions[name] = typ
 	}
 
-	return b, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	return b, nil
 }
 
 // Fake installs r to capture all subsequent posts and action responses instead

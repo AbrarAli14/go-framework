@@ -54,7 +54,6 @@ func TestFrameworkTableMigrationHelpers(t *testing.T) {
 
 	ctx := client.Context()
 
-	// Cache + locks tables work.
 	if err := cache.Put(ctx, "k", "v", time.Minute); err != nil {
 		t.Fatalf("cache.Put failed: %v", err)
 	}
@@ -62,17 +61,14 @@ func TestFrameworkTableMigrationHelpers(t *testing.T) {
 		t.Fatalf("cache.Lock Acquire failed: %v, %v", ok, err)
 	}
 
-	// Feature table works.
 	if active, err := feature.Active(ctx, flag); err != nil || !active {
 		t.Fatalf("feature.Active failed: %v, %v", active, err)
 	}
 
-	// Workflow tables work.
 	if _, err := workflow.Start(ctx, sampleWorkflow{Name: "Go"}); err != nil {
 		t.Fatalf("workflow.Start failed: %v", err)
 	}
 
-	// Sessions & queue tables exist and accept writes.
 	client.AssertDatabaseCount("sessions", 0)
 	client.AssertDatabaseCount("jobs", 1)
 	client.AssertDatabaseCount("failed_jobs", 0)

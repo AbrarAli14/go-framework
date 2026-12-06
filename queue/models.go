@@ -270,9 +270,10 @@ type modelGroup struct {
 }
 
 // restore reads the rows of the job's models from the writers of
-// databases, or of ctx's connection for the default database, and sets its model fields to them. It fails with a
-// [*MissingModelsError] when the row of a model or pointer field is gone,
-// naming the first model in field order whose rows are gone.
+// databases, or of ctx's connection for the default database, and sets its
+// model fields to them. It fails with a [*MissingModelsError] when the row
+// of a model or pointer field is gone, naming the first model in field
+// order whose rows are gone.
 func (m *jobModels) restore(ctx context.Context, name string, databases map[string]*db.DB, job, stored reflect.Value) error {
 	keys := map[modelGroup][]any{}
 	keyField := map[modelGroup][]int{}

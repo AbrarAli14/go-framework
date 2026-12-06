@@ -124,8 +124,7 @@ func TestInvalidMessagesAndMissingSettingsFailBeforeTelnyxIsCalled(t *testing.T)
 func TestTheLogSenderLogsTheTextOnlyAtDebug(t *testing.T) {
 	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
 		var written bytes.Buffer
-		cfg := laraveltest.Config()
-		client := laraveltest.New(t, laravel.Options{Config: cfg, Logger: slog.New(slog.NewTextHandler(&written, &slog.HandlerOptions{Level: level}))})
+		client := laraveltest.New(t, laravel.Options{Config: laraveltest.Config(), Logger: slog.New(slog.NewTextHandler(&written, &slog.HandlerOptions{Level: level}))})
 
 		if err := sms.To("+15555550123").Send(client.Context(), "Your code is 913642"); err != nil {
 			t.Fatal(err)

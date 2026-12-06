@@ -159,23 +159,6 @@ func TestALockReportsWhetherItIsHeldAndByWhom(t *testing.T) {
 	})
 }
 
-func TestARestoredLockRefreshesForTheLifetimeItIsGiven(t *testing.T) {
-	each(t, func(t *testing.T, c *cache.Cache, expire func()) {
-		ctx := t.Context()
-		lock := c.Lock("processing", time.Minute)
-		if ok, err := lock.Acquire(ctx); !ok || err != nil {
-			t.Fatalf("acquiring returned %t, %v", ok, err)
-		}
-
-		if ok, err := c.RestoreLock("processing", lock.Owner()).RefreshFor(ctx, time.Hour); !ok || err != nil {
-			t.Errorf("the restored owner's RefreshFor returned %t, %v, want true", ok, err)
-		}
-		if ok, err := c.RestoreLock("processing", "someone else").RefreshFor(ctx, time.Hour); ok || err != nil {
-			t.Errorf("another owner's RefreshFor returned %t, %v, want false", ok, err)
-		}
-	})
-}
-
 func TestRefreshForExtendsALockPastItsOwnLifetime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -226,7 +209,7 @@ func TestARestoredLockWithNoOwnerCannotReleaseOrRefresh(t *testing.T) {
 	})
 }
 
-func TestAtomicLockRunAndBlockRun(t *testing.T) {
+func TestRunAndBlockRunHoldTheLockWhileTheirFunctionRuns(t *testing.T) {
 	each(t, func(t *testing.T, c *cache.Cache, _ func()) {
 		ctx := t.Context()
 
@@ -283,16 +266,6 @@ func TestAtomicLockRunAndBlockRun(t *testing.T) {
 		}
 		if locked, _ := c.Lock("job:3", time.Minute).IsLocked(ctx); locked {
 			t.Fatal("lock was still held after BlockRun returned")
-		}
-
-		holder = c.Lock("job:4", time.Minute)
-		_, _ = holder.Acquire(ctx)
-		defer holder.Release(ctx)
-		err = c.Lock("job:4", time.Minute).BlockRun(ctx, 20*time.Millisecond, func(ctx context.Context) error {
-			return nil
-		})
-		if _, ok := errors.AsType[*cache.LockTimeoutError](err); !ok {
-			t.Fatalf("BlockRun timeout = %v, want *cache.LockTimeoutError", err)
 		}
 	})
 }

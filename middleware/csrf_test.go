@@ -2,7 +2,6 @@ package middleware_test
 
 import (
 	"bytes"
-	"encoding/base64"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -20,38 +19,25 @@ import (
 	"go.laravel.com/webtest"
 )
 
-// serve returns a client for an application with a form at /profile, behind
-// the session and protect. Its requests come from another site, so only a
-// token lets them through.
+// serveCSRF returns a client for an application with a form at /profile,
+// behind the session and protect. Its requests come from another site, so only
+// a token lets them through.
 func serveCSRF(t *testing.T, protect middleware.ValidateCSRFToken) *webtest.Client {
 	t.Helper()
 
-	cfg := config.Default()
-	cfg.App.Key = "base64:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x01", 32)))
-	cfg.App.Env = config.Testing
-
-	saved := func(*web.Request) *web.Response { return web.Text("saved") }
-
-	router := routing.New()
-	route := router.Middleware(middleware.EncryptCookies{}, middleware.StartSession{}, protect)
-	route.Get("/profile", saved)
-	route.Post("/profile", saved)
-	route.Post("/webhooks/stripe", saved)
-	route.Handle("POST /uploads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("uploaded " + r.FormValue("name")))
-	}))
-
-	handler, err := router.Handler()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	client := webtest.New(t, newKernel(cfg, handler, nil))
-
-	return client.WithHeader("Sec-Fetch-Site", "cross-site")
+	return serve(t, settings(), func(route *routing.Router) {
+		saved := text("saved")
+		route = route.Middleware(middleware.EncryptCookies{}, middleware.StartSession{}, protect)
+		route.Get("/profile", saved)
+		route.Post("/profile", saved)
+		route.Post("/webhooks/stripe", saved)
+		route.Handle("POST /uploads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("uploaded " + r.FormValue("name")))
+		}))
+	}).WithHeader("Sec-Fetch-Site", "cross-site")
 }
 
-// token returns the token of the session that the client holds.
+// csrfToken returns the token of the session that the client holds.
 func csrfToken(client *webtest.Client) string {
 	return client.Get("/profile").AssertOK().Request.Session().Token()
 }
@@ -199,16 +185,11 @@ func TestExceptedPathsSkipTheCheck(t *testing.T) {
 }
 
 func TestProtectNeedsASession(t *testing.T) {
-	router := routing.New()
-	router.Middleware(middleware.ValidateCSRFToken{}).Get("/", func(*web.Request) *web.Response { return web.Text("home") })
-	handler, err := router.Handler()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	cfg := config.Default()
 	cfg.App.Debug = false
-	client := webtest.New(t, newKernel(cfg, handler, nil))
+	client := serve(t, cfg, func(route *routing.Router) {
+		route.Middleware(middleware.ValidateCSRFToken{}).Get("/", text("home"))
+	})
 	client.GetJSON("/").
 		AssertStatus(http.StatusInternalServerError).
 		AssertJSONPath("message", "Server Error").

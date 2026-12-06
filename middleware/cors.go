@@ -51,7 +51,8 @@ type HandleCORS struct {
 	AllowCredentials bool
 }
 
-// defaultCORSPaths are the paths that a HandleCORS without Paths opens.
+// defaultCORSPaths are the paths that a HandleCORS without Paths opens, and
+// defaultCORSHandler is the handler of a HandleCORS without other settings.
 var (
 	defaultCORSPaths   = []string{"api/*"}
 	defaultCORSHandler = cors.New((HandleCORS{}).options())
@@ -72,11 +73,7 @@ func (m HandleCORS) Handle(r *web.Request, next web.Next) *web.Response {
 	// from rs/cors, so skip allocating a corsWriter and running the CORS engine.
 	if r.Method != http.MethodOptions && len(r.Header["Origin"]) == 0 {
 		res := next(r)
-		if existing := res.Header["Vary"]; len(existing) == 0 {
-			res.Header["Vary"] = []string{"Origin"}
-		} else {
-			res.Header["Vary"] = append([]string{"Origin"}, existing...)
-		}
+		res.Header["Vary"] = append([]string{"Origin"}, res.Header["Vary"]...)
 
 		return res
 	}

@@ -106,55 +106,26 @@ func TestEnvironment(t *testing.T) {
 	t.Setenv("LARAVEL_INHERITED", "inherited")
 	t.Setenv("LARAVEL_SECRET", "secret")
 	printenv := "echo ${LARAVEL_INHERITED-unset} ${LARAVEL_SECRET-unset} ${IMPORT_PATH-unset}"
-
 	base := runner(t).Env("IMPORT_PATH", "storage/imports")
-	res, err := base.UnsetEnv("LARAVEL_SECRET").Shell(t.Context(), printenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output != "inherited unset storage/imports\n" {
-		t.Errorf("got %q", res.Output)
+	unset := base.UnsetEnv("LARAVEL_SECRET")
+
+	for runner, want := range map[*process.Runner]string{
+		unset:                                "inherited unset storage/imports\n",
+		unset.Env("LARAVEL_SECRET", "again"): "inherited again storage/imports\n",
+		base:                                 "inherited secret storage/imports\n",
+	} {
+		res, err := runner.Shell(t.Context(), printenv)
+		if err != nil || res.Output != want {
+			t.Errorf("got %v, %v, want %q", res, err, want)
+		}
 	}
 
-	res, err = base.Shell(t.Context(), printenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output != "inherited secret storage/imports\n" {
-		t.Errorf("an option changed the runner it was called on: got %q", res.Output)
-	}
-
-	res, err = runner(t).WithoutInheritingEnv().Env("NODE_ENV", "production").Run(t.Context(), "/usr/bin/env")
+	res, err := runner(t).WithoutInheritingEnv().Env("NODE_ENV", "production").Run(t.Context(), "/usr/bin/env")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Output != "NODE_ENV=production\n" {
 		t.Errorf("got %q", res.Output)
-	}
-}
-
-func TestEnvDoesNotMutateBaseRunnersUnsetEnv(t *testing.T) {
-	t.Setenv("LARAVEL_SECRET", "secret")
-	t.Setenv("LARAVEL_OTHER", "other")
-	printenv := "echo ${LARAVEL_SECRET-unset} ${LARAVEL_OTHER-unset}"
-
-	base := runner(t).UnsetEnv("LARAVEL_SECRET").UnsetEnv("LARAVEL_OTHER")
-	derived := base.Env("LARAVEL_SECRET", "override")
-
-	res, err := derived.Shell(t.Context(), printenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output != "override unset\n" {
-		t.Errorf("derived got %q, want %q", res.Output, "override unset\n")
-	}
-
-	res, err = base.Shell(t.Context(), printenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output != "unset unset\n" {
-		t.Errorf("base runner's UnsetEnv was mutated: got %q, want %q", res.Output, "unset unset\n")
 	}
 }
 
@@ -386,7 +357,7 @@ func assertGone(t *testing.T, output string) {
 		t.Fatalf("no process ID in %q", output)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	// A killed program stays a zombie until whoever adopts it reaps it...
+	// A killed program stays a zombie until whoever adopts it reaps it.
 	for syscall.Kill(pid, 0) == nil && !zombie(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the program the process started, %d, is still running", pid)

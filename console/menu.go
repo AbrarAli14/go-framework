@@ -185,15 +185,22 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 
 	first := max(0, m.at-maxMenuRows+1)
 	for i, index := range m.visible[first:min(len(m.visible), first+maxMenuRows)] {
-		marker := map[bool]string{true: "●", false: "○"}[i+first == m.at]
+		selected := i+first == m.at
+		marker := "○"
 		if m.multi {
-			marker = map[bool]string{true: "◼", false: "◻"}[m.picked[index]]
+			marker = "◻"
+			if m.picked[index] {
+				marker = "◼"
+			}
+		} else if selected {
+			marker = "●"
+		}
+		painted := muted(marker)
+		if selected {
+			painted = accent(marker)
 		}
 		choice := m.items[index]
-		line := "  " + muted(marker) + " " + choice.label
-		if i+first == m.at {
-			line = "  " + accent(marker) + " " + choice.label
-		}
+		line := "  " + painted + " " + choice.label
 		if choice.hint != "" {
 			line += "  " + muted(choice.hint)
 		}

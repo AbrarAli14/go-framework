@@ -6,33 +6,24 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
+
+	"go.laravel.com/internal/fake"
 )
 
 // reports records the errors an application reports, in a request or
 // outside one, such as in a job or a command.
 type reports struct {
-	mu   sync.Mutex
-	errs []error
+	fake.List[error]
 }
 
 // around returns a report hook that records each error, then calls hook.
 func (r *reports) around(hook func(ctx context.Context, err error)) func(ctx context.Context, err error) {
 	return func(ctx context.Context, err error) {
-		r.mu.Lock()
-		r.errs = append(r.errs, err)
-		r.mu.Unlock()
+		r.Add(err)
 		if hook != nil {
 			hook(ctx, err)
 		}
 	}
-}
-
-func (r *reports) all() []error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return slices.Clone(r.errs)
 }
 
 // AssertReported fails the test unless the application reported an error
@@ -45,7 +36,7 @@ func (r *reports) all() []error {
 func (c *Client) AssertReported(target error) *Client {
 	c.t.Helper()
 
-	reported := c.reported.all()
+	reported := c.reported.All()
 	if !slices.ContainsFunc(reported, func(err error) bool { return errors.Is(err, target) }) {
 		c.t.Errorf("the application reported %s, want %v among them", describeReports(reported), target)
 	}
@@ -58,7 +49,7 @@ func (c *Client) AssertReported(target error) *Client {
 func (c *Client) AssertNothingReported() *Client {
 	c.t.Helper()
 
-	if reported := c.reported.all(); len(reported) > 0 {
+	if reported := c.reported.All(); len(reported) > 0 {
 		c.t.Errorf("the application reported %s, want none", describeReports(reported))
 	}
 

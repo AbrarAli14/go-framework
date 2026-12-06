@@ -1057,37 +1057,24 @@ type showPostPage struct {
 
 func (showPostPage) Component() string { return "Posts/Show" }
 
-func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
-		Views:     testviews.Files,
-		ViewFuncs: testviews.Funcs,
-		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Web.Append(inertia.Middleware{})
-		},
-		Routes: laravel.Routes{
-			Web: func(route *routing.Router, _ *config.Config) {
-				route.Get("/dashboard", func(*web.Request) *web.Response {
-					return inertia.Render("Dashboard")
-				})
-				route.Get("/merged", func(*web.Request) *web.Response {
-					return inertia.Render("Dashboard", inertia.Props{"a": 1}, inertia.Props{"b": 2})
-				})
-				route.Get("/posts/1", func(*web.Request) *web.Response {
-					return inertia.RenderPage(&showPostPage{
-						PostAuthor: PostAuthor{Author: "Taylor"},
-						postStats:  postStats{Views: 3},
-						Title:      "Hello",
-						Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
-						Ignored:    "secret",
-					})
-				})
-			},
-		},
-	})
+func TestRenderMergesPropsAndRenderPageReadsAStruct(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/dashboard", func(*web.Request) *web.Response {
+			return inertia.Render("Dashboard", inertia.Props{"a": 1}, inertia.Props{"b": 2})
+		})
+		route.Get("/posts/1", func(*web.Request) *web.Response {
+			return inertia.RenderPage(&showPostPage{
+				PostAuthor: PostAuthor{Author: "Taylor"},
+				postStats:  postStats{Views: 3},
+				Title:      "Hello",
+				Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
+				Ignored:    "secret",
+			})
+		})
+	}})
 
-	v := client.WithHeader("X-Inertia", "true")
-	v.Get("/dashboard").AssertOK().AssertJSONPath("component", "Dashboard")
-	v.Get("/merged").AssertOK().
+	v := visit(client)
+	v.Get("/dashboard").AssertOK().
 		AssertProp("a", 1).
 		AssertProp("b", 2)
 

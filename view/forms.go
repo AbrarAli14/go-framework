@@ -11,8 +11,6 @@ import (
 	"go.laravel.com/validation"
 )
 
-// csrfToken returns the session's CSRF token. It's empty on a route without
-// a session.
 func csrfToken(ctx context.Context) string {
 	r := request(ctx)
 	if !r.HasSession() {
@@ -22,8 +20,6 @@ func csrfToken(ctx context.Context) string {
 	return r.Session().Token()
 }
 
-// csrfField renders the hidden _token field that a form posting to the
-// application needs, or nothing on a route without a session.
 func csrfField(ctx context.Context) template.HTML {
 	token := csrfToken(ctx)
 	if token == "" {
@@ -33,8 +29,6 @@ func csrfField(ctx context.Context) template.HTML {
 	return template.HTML(`<input type="hidden" name="_token" value="` + template.HTMLEscapeString(token) + `" autocomplete="off">`)
 }
 
-// methodField renders the hidden _method field that makes a form's POST
-// act as another method, such as PUT or DELETE.
 func methodField(method string) template.HTML {
 	return template.HTML(`<input type="hidden" name="_method" value="` + template.HTMLEscapeString(method) + `">`)
 }
@@ -76,8 +70,6 @@ func chosen(ctx context.Context, field string, value, current any) bool {
 	return display(choice) == want
 }
 
-// oldInput returns the field's old input, and whether the previous request
-// flashed the field.
 func oldInput(ctx context.Context, field string) (any, bool) {
 	r := request(ctx)
 	if !r.HasSession() {
@@ -87,7 +79,6 @@ func oldInput(ctx context.Context, field string) (any, bool) {
 	return r.Session().OldInput(field)
 }
 
-// firstError returns a field's first validation error, or "".
 func firstError(ctx context.Context, field string, bag ...string) string {
 	if messages := fieldErrors(ctx, bag...).Messages(field); len(messages) > 0 {
 		return messages[0]

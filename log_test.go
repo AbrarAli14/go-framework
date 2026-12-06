@@ -520,53 +520,7 @@ func TestLaravelCloudSocketChannelNeverHoldsUpTheCodeThatLogs(t *testing.T) {
 	_ = closer.Close()
 }
 
-func TestCloudWriterFlushesBeforeCloseAndExitsCleanly(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-
-	received := make(chan string, 16)
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		lines := bufio.NewScanner(conn)
-		for lines.Scan() {
-			received <- lines.Text()
-		}
-	}()
-
-	writer := newCloudWriter("tcp://" + listener.Addr().String())
-	logger := slog.New(newJSONHandler(writer, slog.LevelInfo))
-	for i := range 5 {
-		logger.Info("queued line", "n", i)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Background goroutine must have exited and late writes must not panic.
-	select {
-	case <-writer.done:
-	default:
-		t.Fatal("cloudWriter goroutine is still running after Close")
-	}
-	logger.Info("after close")
-
-	for i := range 5 {
-		select {
-		case <-received:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("socket received only %d lines before timeout, want 5", i)
-		}
-	}
-}
-
-func TestClosingAppClosesLaravelCloudLogSocket(t *testing.T) {
+func TestClosingAppFlushesAndClosesLaravelCloudLogSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("", "cloud-*")
 	if err != nil {
 		t.Fatal(err)
@@ -580,20 +534,18 @@ func TestClosingAppClosesLaravelCloudLogSocket(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	received := make(chan struct{})
-	peerClosed := make(chan struct{})
+	received := make(chan int, 1)
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		reader := bufio.NewReader(conn)
-		if _, err := reader.ReadString('\n'); err == nil {
-			close(received)
+		lines := 0
+		for scanner := bufio.NewScanner(conn); scanner.Scan(); {
+			lines++
 		}
-		_, _ = io.Copy(io.Discard, reader)
-		close(peerClosed)
+		received <- lines
 	}()
 
 	t.Chdir(t.TempDir())
@@ -605,21 +557,21 @@ func TestClosingAppClosesLaravelCloudLogSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app.kernel.Logger.Info("hello cloud")
-	select {
-	case <-received:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for log line on Cloud socket")
+	for i := range 5 {
+		app.kernel.Logger.Info("queued line", "n", i)
 	}
-
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
 	}
+	app.kernel.Logger.Info("after close")
 
 	select {
-	case <-peerClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Cloud log socket connection stayed open after App.Close")
+	case lines := <-received:
+		if lines != 5 {
+			t.Errorf("Laravel Cloud's socket received %d lines before App.Close closed it, want 5", lines)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Laravel Cloud's log socket stayed open after App.Close")
 	}
 }
 

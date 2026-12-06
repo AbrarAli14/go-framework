@@ -12,29 +12,27 @@ import (
 	"go.laravel.com/queuetest"
 )
 
-// server returns the URL of the Redis server in LARAVEL_TEST_REDIS_URL, and
+// client connects to the Redis server in LARAVEL_TEST_REDIS_URL, and
 // skips the test when it isn't set.
-func server(t *testing.T) string {
+func client(t *testing.T) *redis.Client {
 	t.Helper()
 	url := os.Getenv("LARAVEL_TEST_REDIS_URL")
 	if url == "" {
 		t.Skip("LARAVEL_TEST_REDIS_URL isn't set")
 	}
-
-	return url
-}
-
-func driver(t *testing.T, blockFor time.Duration) *redisqueue.Driver {
-	t.Helper()
-	options, err := redis.ParseURL(server(t))
+	options, err := redis.ParseURL(url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	options.ContextTimeoutEnabled = true
-	client := redis.NewClient(options)
-	t.Cleanup(func() { _ = client.Close() })
+	c := redis.NewClient(options)
+	t.Cleanup(func() { _ = c.Close() })
 
-	return redisqueue.New(client, blockFor)
+	return c
+}
+
+func driver(t *testing.T, blockFor time.Duration) *redisqueue.Driver {
+	return redisqueue.New(client(t), blockFor)
 }
 
 func TestTheDriverKeepsTheDriverContract(t *testing.T) {
@@ -90,21 +88,15 @@ func TestABlockedWorkerStopsWaitingWhenItsContextEnds(t *testing.T) {
 }
 
 func TestStaleNotifyTokensDoNotCauseBusySpin(t *testing.T) {
-	options, err := redis.ParseURL(server(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.ContextTimeoutEnabled = true
-	client := redis.NewClient(options)
-	t.Cleanup(func() { _ = client.Close() })
-	d := redisqueue.New(client, time.Second)
+	c := client(t)
+	d := redisqueue.New(c, time.Second)
 
 	if job, err := d.Reserve(t.Context(), nil); job != nil || err != nil {
 		t.Errorf("Reserve(nil) returned %v, %v, want nil, nil", job, err)
 	}
 
 	name := "stale:" + time.Now().Format(time.RFC3339Nano)
-	if err := client.RPush(t.Context(), "queues:{"+name+"}:notify", 1).Err(); err != nil {
+	if err := c.RPush(t.Context(), "queues:{"+name+"}:notify", 1).Err(); err != nil {
 		t.Fatal(err)
 	}
 

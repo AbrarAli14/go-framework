@@ -21,12 +21,8 @@ func TestPasswordRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Validate(%q) failed: %v", password, err)
 		}
-		got := map[string][]string{}
-		for _, field := range errs {
-			got[field.Field] = field.Messages
-		}
 
-		return got
+		return errorMap(errs)
 	}
 
 	t.Run("default requires 8 characters", func(t *testing.T) {

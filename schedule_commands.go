@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/schedule"
+	"go.laravel.com/str"
 )
 
 // buildSchedule builds the application's schedule from the packages' and
@@ -31,7 +31,7 @@ import (
 func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Schedule)) error {
 	var names []string
 	for _, command := range a.commands("") {
-		names = append(names, command.Name())
+		names = append(append(names, command.Name()), aliases(command)...)
 	}
 
 	a.schedule = schedule.New(schedule.Config{
@@ -150,11 +150,11 @@ func (a *App) runSchedule(ctx context.Context, c *console.Console, quietWhenIdle
 		printMu.Lock()
 		defer printMu.Unlock()
 
-		elapsed := terminal.Elapsed(result.Duration)
+		elapsed := terminal.Muted.Paint(terminal.Elapsed(result.Duration), terminal.Detect(c.Stderr()))
 		if result.Succeeded() {
-			c.Successf("%s  %s", result.Task.Name, terminal.Muted.Paint(elapsed, terminal.Detect(c.Stderr())))
+			c.Successf("%s  %s", result.Task.Name, elapsed)
 		} else {
-			c.Errorf("%s failed  %s\n%s", result.Task.Name, terminal.Muted.Paint(elapsed, terminal.Detect(c.Stderr())), result.Err)
+			c.Errorf("%s failed  %s\n%s", result.Task.Name, elapsed, result.Err)
 		}
 	})
 	if due == 0 && !quietWhenIdle {
@@ -338,19 +338,11 @@ func fromNow(now, next time.Time) string {
 		{seconds / 3600, "hour"}, {seconds / 60, "minute"}, {seconds, "second"},
 	} {
 		if unit.count > 0 {
-			return plural(unit.count, unit.name) + " from now"
+			return fmt.Sprintf("%d %s from now", unit.count, str.Plural(unit.name, unit.count))
 		}
 	}
 
 	return "0 seconds from now"
-}
-
-func plural(n int, unit string) string {
-	if n == 1 {
-		return "1 " + unit
-	}
-
-	return strconv.Itoa(n) + " " + unit + "s"
 }
 
 type scheduleClearCacheCommand struct{ app *App }

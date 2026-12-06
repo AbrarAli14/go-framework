@@ -237,6 +237,11 @@ func split(line string) ([]string, error) {
 	for _, r := range line {
 		switch {
 		case escaped:
+			// Inside double quotes, a backslash escapes only $, `, ", \, and a
+			// newline. Before anything else it stays, as in C:\data.
+			if quote == '"' && !strings.ContainsRune("$`\"\\\n", r) {
+				word.WriteRune('\\')
+			}
 			word.WriteRune(r)
 			escaped = false
 		case quote == '\'':

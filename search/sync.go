@@ -56,10 +56,13 @@ func (s *Searcher) eventOf(t reflect.Type) (*index, write, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	for prefix, w := range map[string]write{"Created[": created, "Updated[": updated, "Deleted[": deleted} {
-		if strings.HasPrefix(t.Name(), prefix) {
-			return ix, w, true
-		}
+	switch name := t.Name(); {
+	case strings.HasPrefix(name, "Created["):
+		return ix, created, true
+	case strings.HasPrefix(name, "Updated["):
+		return ix, updated, true
+	case strings.HasPrefix(name, "Deleted["):
+		return ix, deleted, true
 	}
 
 	return nil, 0, false
@@ -102,12 +105,11 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 	if !s.syncs(ix) {
 		return nil
 	}
-	m := reflect.ValueOf(e).FieldByName("Model")
 	if w == updated && !ix.changed(e) {
 		return nil
 	}
 
-	key := m.FieldByIndex(ix.Key.path).Interface()
+	key := reflect.ValueOf(e).FieldByName("Model").FieldByIndex(ix.Key.path).Interface()
 	if err := s.syncOne(ctx, ix, key); err != nil {
 		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; sync the row again with search.Sync, or run `search:import %s`: %w", ix.Model, key, ix.Model.Name(), err))
 	}
@@ -158,15 +160,9 @@ func (ix *index) callNeedsReindex(e any) bool {
 // and debounced with SEARCH_QUEUE, or now under the row's lock.
 func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 	if s.cfg.Queue {
-		job, err := newSyncJob(ix, []any{key})
-		if err != nil {
-			return err
-		}
-		job.Options = syncOptions
-		job.Options.DebounceFor, job.Options.MaxWait = s.cfg.DebounceFor, s.cfg.MaxWait
-		_, err = queue.Dispatch(ctx, job)
-
-		return err
+		options := syncOptions
+		options.DebounceFor, options.MaxWait = s.cfg.DebounceFor, s.cfg.MaxWait
+		return dispatch(ctx, ix, []any{key}, options)
 	}
 
 	return cache.Lock(ix.lockName(key), lockTTL).BlockRun(ctx, lockWait, func(ctx context.Context) error {
@@ -178,14 +174,20 @@ func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 // most chunkSize of them, without the rows' locks or debouncing: queued as
 // one job with SEARCH_QUEUE, or now.
 func (s *Searcher) syncMany(ctx context.Context, ix *index, keys []any) error {
-	if !s.cfg.Queue {
-		return s.apply(ctx, ix, keys)
+	if s.cfg.Queue {
+		return dispatch(ctx, ix, keys, syncOptions)
 	}
+
+	return s.apply(ctx, ix, keys)
+}
+
+// dispatch queues the sync of the rows with keys with options.
+func dispatch(ctx context.Context, ix *index, keys []any, options queue.Options) error {
 	job, err := newSyncJob(ix, keys)
 	if err != nil {
 		return err
 	}
-	job.Options = syncOptions
+	job.Options = options
 	_, err = queue.Dispatch(ctx, job)
 
 	return err
@@ -322,12 +324,11 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 //
 //	err := search.Sync(ctx, []models.Post{{ID: 42}, {ID: 43}})
 //
-// Sync handles 500 rows
-// at a time, and with SEARCH_QUEUE it queues a job for each 500 rows instead.
-// For a model that Laravel embeds, Sync embeds the rows again, and on the
-// database engine stores their embeddings, which is all it does there. On the
-// database engine, Sync does nothing for other models, because it keeps no
-// index.
+// Sync handles 500 rows at a time, and with SEARCH_QUEUE it queues a job for
+// each 500 rows instead. For a model that Laravel embeds, Sync embeds the
+// rows again, and on the database engine stores their embeddings, which is
+// all it does there. On the database engine, Sync does nothing for other
+// models, because it keeps no index.
 //
 // Sync panics if ctx doesn't carry an application scope, and returns an
 // error when models isn't a searchable model, a slice of one, or a query of
@@ -351,23 +352,16 @@ func Sync(ctx context.Context, models any) error {
 	for v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
-	var list []reflect.Value
-	t := v.Type()
-	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
-		t = t.Elem()
-		for i := range v.Len() {
-			list = append(list, v.Index(i))
-		}
-	} else {
-		list = []reflect.Value{v}
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		v = reflect.Append(reflect.MakeSlice(reflect.SliceOf(v.Type()), 0, 1), v)
 	}
-	ix, err := s.index(t)
+	ix, err := s.index(v.Type().Elem())
 	if err != nil || !s.syncs(ix) {
 		return err
 	}
-	keys := make([]any, len(list))
-	for i, m := range list {
-		keys[i] = m.FieldByIndex(ix.Key.path).Interface()
+	keys := make([]any, v.Len())
+	for i := range keys {
+		keys[i] = v.Index(i).FieldByIndex(ix.Key.path).Interface()
 	}
 
 	return s.syncKeys(ctx, ix, keys)

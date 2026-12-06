@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -150,15 +151,20 @@ func (q *Query) unnamedItems() bool {
 
 // unique renames each item that the database would return under the name
 // of an item before it, so a derived table of the rows names each column
-// once. A rename keeps the item's column.
+// once. A rename keeps the item's column. The renames go to a copy, since
+// columns may share its array with the query that was cloned.
 func unique(columns []selected) []selected {
 	seen := map[string]bool{}
+	copied := false
 	for i, item := range columns {
 		name := strings.ToLower(item.output())
 		if name == "" {
 			continue
 		}
 		if seen[name] {
+			if !copied {
+				columns, copied = slices.Clone(columns), true
+			}
 			columns[i] = item.as("laravel_column_" + strconv.Itoa(i))
 			continue
 		}

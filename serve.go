@@ -118,14 +118,7 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 		cutShort = true
 	}
 
-	select {
-	case <-ticking:
-	case <-deadline.Done():
-	}
-	if a.background.wait(deadline) == nil {
-		a.runShutdownTicks(host)
-	}
-	if a.background.finish(deadline) || cutShort {
+	if a.awaitTicks(deadline, ticking, host) || cutShort {
 		c.Warnf("Stopped with work still in progress after %s.", timeout)
 	}
 

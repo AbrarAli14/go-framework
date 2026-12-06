@@ -241,44 +241,25 @@ func (w *discardResponseWriter) reset() {
 	w.bytes = 0
 }
 
-// --- Routing & HTTP Kernel Benchmarks ---
-
-func BenchmarkRoutingStatic(b *testing.B) {
-	rt := routing.New()
-	noop := func(*web.Request) *web.Response { return web.NoContent() }
-	for i := range 50 {
-		prefix := "/api/v1/resource" + strconv.Itoa(i)
-		rt.Get(prefix, noop)
-		rt.Get(prefix+"/{id}", noop).Where("id", routing.Number)
-		rt.Post(prefix, noop)
-	}
-	rt.Get("/api/ping", func(*web.Request) *web.Response {
-		return web.JSON(benchPingResponse{Status: "ok", Version: laravel.Version})
-	})
-
-	handler, err := rt.Handler()
-	if err != nil {
-		b.Fatal(err)
-	}
-	kernel := &web.Kernel{
-		Config:  laraveltest.Config(),
-		Handler: handler,
-		Logger:  slog.New(slog.DiscardHandler),
-	}
-	kernel.Config.App.Env = config.Production
-
+// serveBench serves the request that newRequest returns on each iteration,
+// and fails unless the response has the status, and a body unless the status
+// is 204.
+func serveBench(b *testing.B, handler http.Handler, status int, newRequest func() *http.Request) {
+	b.Helper()
 	rw := &discardResponseWriter{}
 	for b.Loop() {
 		rw.reset()
-		req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
-		kernel.ServeHTTP(rw, req)
-		if rw.status != http.StatusOK || rw.bytes == 0 {
+		handler.ServeHTTP(rw, newRequest())
+		if rw.status != status || rw.bytes == 0 && status != http.StatusNoContent {
 			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
 		}
 	}
 }
 
-func BenchmarkRoutingParam(b *testing.B) {
+// newBenchKernel returns a production kernel for a router with 50 resource
+// routes and the routes that register adds.
+func newBenchKernel(b *testing.B, register func(rt *routing.Router)) *web.Kernel {
+	b.Helper()
 	rt := routing.New()
 	noop := func(*web.Request) *web.Response { return web.NoContent() }
 	for i := range 50 {
@@ -286,12 +267,7 @@ func BenchmarkRoutingParam(b *testing.B) {
 		rt.Get(prefix, noop)
 		rt.Get(prefix+"/{id}", noop).Where("id", routing.Number)
 	}
-	rt.Get("/api/orgs/{org}/articles/{article}", func(r *web.Request) *web.Response {
-		if r.PathValue("org") != "laravel" || r.PathValue("article") != "42" {
-			return web.Abort(http.StatusBadRequest)
-		}
-		return web.NoContent()
-	}).Where("article", routing.Number)
+	register(rt)
 
 	handler, err := rt.Handler()
 	if err != nil {
@@ -304,15 +280,37 @@ func BenchmarkRoutingParam(b *testing.B) {
 	}
 	kernel.Config.App.Env = config.Production
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
-		req := httptest.NewRequest(http.MethodGet, "/api/orgs/laravel/articles/42", nil)
-		kernel.ServeHTTP(rw, req)
-		if rw.status != http.StatusNoContent {
-			b.Fatalf("status=%d", rw.status)
+	return kernel
+}
+
+func BenchmarkRoutingStatic(b *testing.B) {
+	kernel := newBenchKernel(b, func(rt *routing.Router) {
+		for i := range 50 {
+			rt.Post("/api/v1/resource"+strconv.Itoa(i), func(*web.Request) *web.Response { return web.NoContent() })
 		}
-	}
+		rt.Get("/api/ping", func(*web.Request) *web.Response {
+			return web.JSON(benchPingResponse{Status: "ok", Version: laravel.Version})
+		})
+	})
+
+	serveBench(b, kernel, http.StatusOK, func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	})
+}
+
+func BenchmarkRoutingParam(b *testing.B) {
+	kernel := newBenchKernel(b, func(rt *routing.Router) {
+		rt.Get("/api/orgs/{org}/articles/{article}", func(r *web.Request) *web.Response {
+			if r.PathValue("org") != "laravel" || r.PathValue("article") != "42" {
+				return web.Abort(http.StatusBadRequest)
+			}
+			return web.NoContent()
+		}).Where("article", routing.Number)
+	})
+
+	serveBench(b, kernel, http.StatusNoContent, func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/api/orgs/laravel/articles/42", nil)
+	})
 }
 
 func BenchmarkHTTPAPIGetJSON(b *testing.B) {
@@ -322,33 +320,21 @@ func BenchmarkHTTPAPIGetJSON(b *testing.B) {
 		})
 	})
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusOK, func() *http.Request {
 		req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusOK || rw.bytes == 0 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
+
+		return req
+	})
 }
 
 func BenchmarkHTTPWebGetJSON(b *testing.B) {
 	app, _ := newBenchApp(b, 0, nil)
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
-		req := httptest.NewRequest(http.MethodGet, "/web-ping", nil)
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusOK || rw.bytes == 0 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
+	serveBench(b, app, http.StatusOK, func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/web-ping", nil)
+	})
 }
-
-// --- End-to-End Application Hot Paths ---
 
 func BenchmarkE2EArticleShow(b *testing.B) {
 	app, _ := newBenchApp(b, 10, func(route *routing.Router) {
@@ -361,16 +347,12 @@ func BenchmarkE2EArticleShow(b *testing.B) {
 		}).Where("article", routing.Number)
 	})
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusOK, func() *http.Request {
 		req := httptest.NewRequest(http.MethodGet, "/api/articles/1", nil)
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusOK || rw.bytes == 0 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
+
+		return req
+	})
 }
 
 func BenchmarkE2EArticleList(b *testing.B) {
@@ -389,16 +371,12 @@ func BenchmarkE2EArticleList(b *testing.B) {
 		})
 	})
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusOK, func() *http.Request {
 		req := httptest.NewRequest(http.MethodGet, "/api/articles", nil)
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusOK || rw.bytes < 500 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
+
+		return req
+	})
 }
 
 var benchCreateJSON = []byte(`{
@@ -446,17 +424,13 @@ func BenchmarkE2EArticleCreate(b *testing.B) {
 		})
 	})
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusCreated, func() *http.Request {
 		req := httptest.NewRequest(http.MethodPost, "/api/articles", bytes.NewReader(benchCreateJSON))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusCreated || rw.bytes == 0 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
+
+		return req
+	})
 }
 
 func BenchmarkE2EArticleCreateInvalid(b *testing.B) {
@@ -469,20 +443,14 @@ func BenchmarkE2EArticleCreateInvalid(b *testing.B) {
 		})
 	})
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusUnprocessableEntity, func() *http.Request {
 		req := httptest.NewRequest(http.MethodPost, "/api/articles", bytes.NewReader(benchInvalidJSON))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusUnprocessableEntity || rw.bytes == 0 {
-			b.Fatalf("status=%d bytes=%d", rw.status, rw.bytes)
-		}
-	}
-}
 
-// --- Database Layer Benchmarks ---
+		return req
+	})
+}
 
 func BenchmarkDBQueryToSQL(b *testing.B) {
 	ctx := db.Unavailable(nil).Context(b.Context())
@@ -566,8 +534,6 @@ func BenchmarkDBPaginate(b *testing.B) {
 	}
 }
 
-// --- Model Layer Benchmarks ---
-
 func BenchmarkModelQueryToSQL(b *testing.B) {
 	ctx := db.Unavailable(nil).Context(b.Context())
 	for b.Loop() {
@@ -644,8 +610,6 @@ func BenchmarkModelSave(b *testing.B) {
 	}
 }
 
-// --- Validation Layer Benchmarks ---
-
 func BenchmarkValidationStructValid(b *testing.B) {
 	ctx := b.Context()
 	form := benchCreateArticle{
@@ -716,20 +680,14 @@ func BenchmarkWebValidateFormValid(b *testing.B) {
 	}
 	encoded := vals.Encode()
 
-	rw := &discardResponseWriter{}
-	for b.Loop() {
-		rw.reset()
+	serveBench(b, app, http.StatusNoContent, func() *http.Request {
 		req := httptest.NewRequest(http.MethodPost, "/api/validate-form", strings.NewReader(encoded))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Accept", "application/json")
-		app.ServeHTTP(rw, req)
-		if rw.status != http.StatusNoContent {
-			b.Fatalf("status=%d", rw.status)
-		}
-	}
-}
 
-// --- JSON Baseline Benchmarks (encoding/json/v2) ---
+		return req
+	})
+}
 
 func BenchmarkJSONMarshalArticles10(b *testing.B) {
 	app, _ := newBenchApp(b, 10, nil)

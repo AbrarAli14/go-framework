@@ -1,10 +1,12 @@
 package httpclient_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -564,99 +566,126 @@ func TestEventsFollowTheSpecification(t *testing.T) {
 	}
 }
 
-func TestEventJSONDecodesEventData(t *testing.T) {
-	stream := strings.NewReader("data: {\"delta\":\"hi\"}\n\n")
-	type chunk struct {
-		Delta string `json:"delta"`
+func TestJSONVerbsDecodeSuccessfulResponses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		json.MarshalWrite(w, map[string]string{"seen": r.Method + " " + r.URL.RequestURI() + " " + string(body)})
+	}))
+	t.Cleanup(server.Close)
+	api := httpclient.New(httpclient.Options{}).BaseURL(server.URL).QueryParam("page", "2")
+	taylor := api.JSON(map[string]string{"name": "Taylor"})
+	type seen struct {
+		Seen string `json:"seen"`
 	}
-	for ev, err := range httpclient.Events(stream) {
-		if err != nil {
-			t.Fatal(err)
+
+	tests := map[string]func() (seen, error){
+		"GET /items?filter=active&page=2 ": func() (seen, error) {
+			return api.QueryParam("filter", "active").GetJSON[seen](t.Context(), "/items")
+		},
+		`POST /items?page=2 {"name":"Taylor"}`:  func() (seen, error) { return taylor.PostJSON[seen](t.Context(), "/items") },
+		`PUT /items?page=2 {"name":"Taylor"}`:   func() (seen, error) { return taylor.PutJSON[seen](t.Context(), "/items") },
+		`PATCH /items?page=2 {"name":"Taylor"}`: func() (seen, error) { return taylor.PatchJSON[seen](t.Context(), "/items") },
+		"DELETE /items?page=2 ":                 func() (seen, error) { return api.DeleteJSON[seen](t.Context(), "/items") },
+	}
+	for want, send := range tests {
+		if got, err := send(); err != nil || got.Seen != want {
+			t.Errorf("got %q, %v, want %q", got.Seen, err, want)
 		}
-		got, err := ev.JSON[chunk]()
-		if err != nil || got.Delta != "hi" {
-			t.Fatalf("ev.JSON = (%+v, %v), want {Delta:hi}", got, err)
-		}
+	}
+
+	if _, err := api.GetJSON[seen](t.Context(), "/missing"); !errors.As(err, new(*httpclient.StatusError)) {
+		t.Errorf("GetJSON of a 404 = %v, want a status error", err)
 	}
 }
 
-func TestQueryParamAndTypedJSONVerbs(t *testing.T) {
-	type payload struct {
-		Method string `json:"method"`
-		Page   string `json:"page"`
-		Filter string `json:"filter"`
-		Name   string `json:"name"`
-	}
-
+func TestRedactURLOmitsPathFromDebugLogsAndErrors(t *testing.T) {
+	const secret = "SECRET_TOKEN_9876"
+	var seenPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/not-found" {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"missing"}`))
-			return
+		seenPath = r.URL.Path
+		switch {
+		case strings.Contains(r.URL.Path, "/fail"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "denied")
+		case strings.Contains(r.URL.Path, "/bad-json"):
+			_, _ = io.WriteString(w, "not json")
+		default:
+			_, _ = io.WriteString(w, "ok")
 		}
-		if r.URL.Path == "/bad-json" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`not json`))
-			return
-		}
-		var in struct {
-			Name string `json:"name"`
-		}
-		if r.Body != nil {
-			_ = json.UnmarshalRead(r.Body, &in)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, payload{
-			Method: r.Method,
-			Page:   r.URL.Query().Get("page"),
-			Filter: r.URL.Query().Get("filter"),
-			Name:   in.Name,
-		})
 	}))
 	t.Cleanup(server.Close)
 
-	base := httpclient.New(httpclient.Options{}).BaseURL(server.URL).QueryParam("page", "2")
-	got, err := base.QueryParam("filter", "active").GetJSON[payload](t.Context(), "/items")
+	var logs bytes.Buffer
+	base := httpclient.New(httpclient.Options{
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	redacted := base.RedactURL()
+
+	// The actual request still receives the full path.
+	if _, err := redacted.Post(t.Context(), server.URL+"/webhooks/"+secret); err != nil {
+		t.Fatalf("Post failed: %v", err)
+	}
+	if seenPath != "/webhooks/"+secret {
+		t.Fatalf("server saw path %q, want %q", seenPath, "/webhooks/"+secret)
+	}
+
+	// StatusError omits the path.
+	_, err := redacted.EnsureSuccessful().Post(t.Context(), server.URL+"/fail/"+secret)
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), server.URL+" returned 403") {
+		t.Errorf("StatusError = %v, want origin %s without %s", err, server.URL, secret)
+	}
+
+	// DecodeError omits the path.
+	res, err := redacted.Post(t.Context(), server.URL+"/bad-json/"+secret)
 	if err != nil {
-		t.Fatalf("GetJSON failed: %v", err)
+		t.Fatalf("Post /bad-json failed: %v", err)
 	}
-	if want := (payload{Method: http.MethodGet, Page: "2", Filter: "active"}); got != want {
-		t.Errorf("GetJSON = %+v, want %+v", got, want)
-	}
-	// Ensure QueryParam did not mutate base.
-	gotBase, err := base.GetJSON[payload](t.Context(), "/items")
-	if err != nil || gotBase.Filter != "" || gotBase.Page != "2" {
-		t.Errorf("base after QueryParam = (%+v, %v), want Page=2 Filter=\"\"", gotBase, err)
+	_, err = res.JSON[map[string]string]()
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), server.URL+" (200)") {
+		t.Errorf("DecodeError = %v, want origin %s without %s", err, server.URL, secret)
 	}
 
-	body := map[string]string{"name": "Taylor"}
-	for _, tc := range []struct {
-		method string
-		call   func() (payload, error)
-	}{
-		{http.MethodPost, func() (payload, error) { return base.JSON(body).PostJSON[payload](t.Context(), "/items") }},
-		{http.MethodPut, func() (payload, error) { return base.JSON(body).PutJSON[payload](t.Context(), "/items") }},
-		{http.MethodPatch, func() (payload, error) { return base.JSON(body).PatchJSON[payload](t.Context(), "/items") }},
-		{http.MethodDelete, func() (payload, error) { return base.JSON(body).DeleteJSON[payload](t.Context(), "/items") }},
+	// ConnectionError omits the path.
+	closed := httptest.NewServer(http.NewServeMux())
+	closedURL := closed.URL
+	closed.Close()
+	_, err = redacted.Post(t.Context(), closedURL+"/webhooks/"+secret)
+	var connErr *httpclient.ConnectionError
+	if !errors.As(err, &connErr) {
+		t.Fatalf("Post to closed server returned %v, want *ConnectionError", err)
+	}
+	if connErr.URL != closedURL || strings.Contains(connErr.Error(), secret) {
+		t.Errorf("ConnectionError.URL = %q (%v), want %q without %s", connErr.URL, connErr, closedURL, secret)
+	}
+
+	// Invalid URLs omit the path even when parsing fails.
+	for _, invalid := range []string{
+		"ftp://hooks.example.com/services/" + secret,
+		"hooks.example.com/services/" + secret,
+		"https:///services/" + secret,
+		"https://hooks.example.com/services/" + secret + "\x7f",
 	} {
-		got, err := tc.call()
-		if err != nil {
-			t.Fatalf("%sJSON failed: %v", tc.method, err)
-		}
-		if want := (payload{Method: tc.method, Page: "2", Name: "Taylor"}); got != want {
-			t.Errorf("%sJSON = %+v, want %+v", tc.method, got, want)
+		_, err = redacted.Post(t.Context(), invalid)
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("Post(%q) error = %v, want non-nil without %s", invalid, err, secret)
 		}
 	}
 
-	if _, err := base.GetJSON[payload](t.Context(), "/not-found"); err == nil {
-		t.Fatal("GetJSON on 404 returned nil error, want *StatusError")
-	} else if status, ok := errors.AsType[*httpclient.StatusError](err); !ok || status.Response.Status != http.StatusNotFound {
-		t.Errorf("GetJSON on 404 returned %v, want *StatusError with status 404", err)
+	// Debug logs omit the path across all redacted requests.
+	if got := logs.String(); strings.Contains(got, secret) {
+		t.Errorf("debug logs leaked secret path:\n%s", got)
 	}
 
-	if _, err := base.GetJSON[payload](t.Context(), "/bad-json"); err == nil {
-		t.Fatal("GetJSON on invalid JSON returned nil error, want *DecodeError")
-	} else if _, ok := errors.AsType[*httpclient.DecodeError](err); !ok {
-		t.Errorf("GetJSON on invalid JSON returned %v, want *DecodeError", err)
+	// Non-redacted requests on the parent client still keep their path.
+	logs.Reset()
+	if _, err := base.Post(t.Context(), server.URL+"/public/path"); err != nil {
+		t.Fatalf("unredacted Post failed: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, server.URL+"/public/path") {
+		t.Errorf("unredacted debug log = %q, want %s/public/path", got, server.URL)
 	}
 }

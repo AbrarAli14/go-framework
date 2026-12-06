@@ -83,13 +83,13 @@ func TestRouteListPrintsATable(t *testing.T) {
 	}
 
 	want := "" +
-		"Method    URI                                   Name            Handler\n" +
-		"GET|HEAD  /up                                                   health check\n" +
-		"GET|HEAD  /users/{user}                         users.show      go.laravel.com.show\n" +
-		"POST      /api/orders                                           go.laravel.com.show\n" +
-		"ANY       /api/{fallback...}                                    go.laravel.com.notFound\n" +
-		"ANY       /storage/private/local/{fallback...}  storage.local   go.laravel.com.mountedDisk.serve\n" +
-		"ANY       /storage/{fallback...}                storage.public  go.laravel.com.mountedDisk.serve\n"
+		"Method        URI                               Name            Handler\n" +
+		"GET|HEAD      /up                                               health check\n" +
+		"GET|HEAD      /users/{user}                     users.show      go.laravel.com.show\n" +
+		"POST          /api/orders                                       go.laravel.com.show\n" +
+		"GET|HEAD|PUT  /storage/private/local/{path...}  storage.local   go.laravel.com.mountedDisk.serve\n" +
+		"GET|HEAD|PUT  /storage/{path...}                storage.public  go.laravel.com.mountedDisk.serve\n" +
+		"GET|HEAD      /api/{fallback...}                                go.laravel.com.notFound\n"
 	if stdout != want {
 		t.Errorf("route:list printed:\n%s\nwant:\n%s", stdout, want)
 	}
@@ -104,7 +104,7 @@ func TestRouteListFiltersAndPrintsJSON(t *testing.T) {
 	}
 
 	want := `[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"go.laravel.com.show","middleware":[]},` +
-		`{"domain":"","methods":[],"uri":"/api/{fallback...}","name":"","handler":"go.laravel.com.notFound","middleware":[]}]` + "\n"
+		`{"domain":"","methods":["GET","HEAD"],"uri":"/api/{fallback...}","name":"","handler":"go.laravel.com.notFound","middleware":[]}]` + "\n"
 	if stdout != want {
 		t.Errorf("route:list --json printed %s, want %s", stdout, want)
 	}
@@ -179,13 +179,13 @@ func TestRouteListFiltersByMethodAndName(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--method=post"}, "/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
-		{[]string{"--method=HEAD"}, "/up,/users/{user},/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
+		{[]string{"--method=post"}, "/api/orders"},
+		{[]string{"--method=HEAD"}, "/up,/users/{user},/storage/private/local/{path...},/storage/{path...},/api/{fallback...}"},
 		{[]string{"--name=users"}, "/users/{user}"},
 		{[]string{"--name=users", "--method=POST"}, ""},
 		{[]string{"--handler=notFound"}, "/api/{fallback...}"},
 		{[]string{"-name", "users"}, "/users/{user}"},
-		{[]string{"-method=post"}, "/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}"},
+		{[]string{"-method=post"}, "/api/orders"},
 	} {
 		stdout, _, err := runCommand(t, app, append([]string{"route:list", "--json"}, test.args...)...)
 		if err != nil {

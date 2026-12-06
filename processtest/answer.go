@@ -2,8 +2,8 @@ package processtest
 
 import (
 	"fmt"
-	"sync"
 
+	"go.laravel.com/internal/fake"
 	"go.laravel.com/process"
 )
 
@@ -82,9 +82,7 @@ func (f AnswerFunc) answer(cmd *process.Command) (*process.Result, error) {
 // Sequence answers successive matching commands with each [Answer] in order.
 // Create one with [NewSequence]. Sequence is safe for concurrent use.
 type Sequence struct {
-	mu        sync.Mutex
-	answers   []Answer
-	whenEmpty Answer
+	answers fake.Sequence[Answer]
 }
 
 // NewSequence returns a [Sequence] that serves answers in order, such as
@@ -99,38 +97,26 @@ type Sequence struct {
 // [process.ErrNotFaked] unless a fallback is configured with
 // [Sequence.WhenEmpty].
 func NewSequence(answers ...Answer) *Sequence {
-	return &Sequence{answers: answers}
+	s := &Sequence{}
+	s.answers.Add(answers...)
+
+	return s
 }
 
 // WhenEmpty configures answer as the fallback result once every answer in s
 // has been consumed, instead of failing with [process.ErrNotFaked], and
 // returns s for chaining.
 func (s *Sequence) WhenEmpty(answer Answer) *Sequence {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.whenEmpty = answer
+	s.answers.WhenEmpty(answer)
 
 	return s
 }
 
 func (s *Sequence) answer(cmd *process.Command) (*process.Result, error) {
-	next := s.next()
+	next := s.answers.Next()
 	if next == nil {
 		return nil, fmt.Errorf("%w: the fake sequence for `%s` has no answers left: add more, or one for WhenEmpty", process.ErrNotFaked, cmd)
 	}
 
 	return next.answer(cmd)
-}
-
-// next takes the sequence's next answer, which answers without the lock.
-func (s *Sequence) next() Answer {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.answers) == 0 {
-		return s.whenEmpty
-	}
-	next := s.answers[0]
-	s.answers = s.answers[1:]
-
-	return next
 }

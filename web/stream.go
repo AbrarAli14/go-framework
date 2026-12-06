@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -117,6 +118,7 @@ type flusher struct {
 	mu      sync.Mutex
 	w       http.ResponseWriter
 	control *http.ResponseController
+	cancel  context.CancelFunc
 	wrote   time.Time
 }
 
@@ -129,6 +131,9 @@ func (f *flusher) Write(p []byte) (int, error) {
 		err = f.control.Flush()
 	}
 	if err != nil {
+		if f.cancel != nil {
+			f.cancel()
+		}
 		return n, fmt.Errorf("%w: %w", errClientGone, err)
 	}
 	f.wrote = time.Now()
@@ -148,7 +153,11 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 	}()
 
 	w.WriteHeader(status)
-	out := &flusher{w: w, control: http.NewResponseController(w)}
+	if !bodyAllowed(status) || r.Method == http.MethodHead {
+		return
+	}
+
+	out := &flusher{w: w, control: http.NewResponseController(w), cancel: r.state.cancel}
 	out.control.Flush()
 
 	err := produce(out, r)
@@ -353,14 +362,12 @@ func writeEvent(w io.Writer, r *Request, event Event) error {
 }
 
 func (e Event) encode(r *Request) (string, error) {
-	name := e.Name
-	if name == "" {
-		name = "update"
+	name := cmp.Or(e.Name, "update")
+	if strings.ContainsAny(name, "\r\n\x00") {
+		return "", fmt.Errorf("web: an event's name can't contain line breaks: %q", name)
 	}
-	for field, value := range map[string]string{"name": name, "ID": e.ID} {
-		if strings.ContainsAny(value, "\r\n\x00") {
-			return "", fmt.Errorf("web: an event's %s can't contain line breaks: %q", field, value)
-		}
+	if strings.ContainsAny(e.ID, "\r\n\x00") {
+		return "", fmt.Errorf("web: an event's ID can't contain line breaks: %q", e.ID)
 	}
 
 	var data string

@@ -109,16 +109,7 @@ func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
 		})
 	}, middleware.TrimStrings{})
 
-	// URL-encoded form with bracketed nested passwords.
-	client.Post("/nested", url.Values{
-		"user[name]":                  {"  Taylor  "},
-		"user[password]":              {"  secret  "},
-		"user[password_confirmation]": {"  secret  "},
-		"user[current_password]":      {"  old  "},
-		"user[password_hint]":         {"  hint  "},
-		"users[0][name]":              {"  Alice  "},
-		"users[0][password]":          {"  alice-pw  "},
-	}).AssertJSON(map[string]any{
+	want := map[string]any{
 		"user": map[string]any{
 			"name":                  "Taylor",
 			"password":              "  secret  ",
@@ -135,7 +126,18 @@ func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
 				"password_hint":         "",
 			},
 		},
-	})
+	}
+
+	// URL-encoded form with bracketed nested passwords.
+	client.Post("/nested", url.Values{
+		"user[name]":                  {"  Taylor  "},
+		"user[password]":              {"  secret  "},
+		"user[password_confirmation]": {"  secret  "},
+		"user[current_password]":      {"  old  "},
+		"user[password_hint]":         {"  hint  "},
+		"users[0][name]":              {"  Alice  "},
+		"users[0][password]":          {"  alice-pw  "},
+	}).AssertJSON(want)
 
 	// JSON payload with nested passwords.
 	client.PostJSON("/nested", map[string]any{
@@ -152,22 +154,5 @@ func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
 				"password": "  alice-pw  ",
 			},
 		},
-	}).AssertJSON(map[string]any{
-		"user": map[string]any{
-			"name":                  "Taylor",
-			"password":              "  secret  ",
-			"password_confirmation": "  secret  ",
-			"current_password":      "  old  ",
-			"password_hint":         "hint",
-		},
-		"users": []any{
-			map[string]any{
-				"name":                  "Alice",
-				"password":              "  alice-pw  ",
-				"password_confirmation": "",
-				"current_password":      "",
-				"password_hint":         "",
-			},
-		},
-	})
+	}).AssertJSON(want)
 }

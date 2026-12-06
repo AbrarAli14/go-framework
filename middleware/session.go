@@ -33,7 +33,7 @@ type StartSession struct {
 func (m StartSession) Handle(r *web.Request, next web.Next) *web.Response {
 	cfg := config.From(r).Session
 
-	driver, err := m.driver(r)
+	driver, err := m.driver(r, cfg)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -90,9 +90,7 @@ type driver interface {
 	save(r *web.Request, s *session.Session) (string, error)
 }
 
-func (m StartSession) driver(r *web.Request) (driver, error) {
-	cfg := config.From(r).Session
-
+func (m StartSession) driver(r *web.Request, cfg config.Session) (driver, error) {
 	if m.Store == nil {
 		switch encrypts, runs := encryptsCookie(r, cfg.Cookie); {
 		case cfg.Driver != "cookie":

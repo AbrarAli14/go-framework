@@ -98,8 +98,8 @@ func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 // unbound and ctx does not carry an application scope.
 func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 	m = m.bind(ctx, "mail.Mailer.QueueEmail")
-	if len(email.To)+len(email.CC)+len(email.BCC) == 0 {
-		return errors.New("mail: the email has no recipients: add them with To, or in the message")
+	if email.recipients() == 0 {
+		return errNoRecipients
 	}
 	encoded, err := json.Marshal(email)
 	if err != nil {

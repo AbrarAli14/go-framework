@@ -223,7 +223,6 @@ func versionChanged(r *web.Request, version string) *web.Response {
 		WithHeader(headerVersion, version)
 }
 
-// errorPage renders an error response as the error page component.
 func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 	cause := res.Cause()
 	switch {
@@ -257,8 +256,6 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 // client reads with its serverHead option.
 const headProp = "head"
 
-// isHeadProp reports whether key would replace or merge into the reserved
-// head prop.
 func isHeadProp(key string) bool {
 	return key == headProp || strings.HasPrefix(key, headProp+".")
 }

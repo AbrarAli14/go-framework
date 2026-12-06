@@ -108,8 +108,6 @@ func (c contract) expectLeaseLost(err error, what string) {
 	c.expect(errors.Is(err, workflow.ErrLeaseLost), "%s must return ErrLeaseLost, got %v", what, err)
 }
 
-// resume resumes token with value, and returns the owner and whether it's
-// due.
 func (c contract) resume(token, value string) (workflow.RunID, bool) {
 	c.t.Helper()
 	owner, due, err := c.store.Resume(c.ctx, token, value)
@@ -118,11 +116,18 @@ func (c contract) resume(token, value string) (workflow.RunID, bool) {
 	return owner, due
 }
 
-// owned checks that err reports token owned by owner.
 func (c contract) owned(err error, token string, owner workflow.RunID, what string) {
 	c.t.Helper()
-	var owned *workflow.TokenOwnedError
-	c.expect(errors.As(err, &owned) && owned.Token == token && owned.Owner == owner, "%s fails with the token's owner, but it returned %v", what, err)
+	owned, ok := errors.AsType[*workflow.TokenOwnedError](err)
+	c.expect(ok && owned.Token == token && owned.Owner == owner, "%s fails with the token's owner, but it returned %v", what, err)
+}
+
+func (c contract) find(id workflow.RunID) workflow.RunRecord {
+	c.t.Helper()
+	run, found := c.must2(c.store.Find(c.ctx, id))
+	c.expect(found, "run %s was not found", id)
+
+	return run
 }
 
 func (c contract) leasesAndJournal() {
@@ -206,7 +211,7 @@ func (c contract) leasesAndJournal() {
 	c.expect(len(c.must(store.List(ctx, filter))) == 0, "every attribute must match")
 
 	c.expect(c.must(store.Retry(ctx, id, c.now)), "a failed run is retried")
-	found := c.must(findRun(ctx, store, id))
+	found := c.find(id)
 	c.expect(found.Status == workflow.Pending && found.Error == "", "a retried run is pending without its error")
 	c.expect(len(c.must(store.Overdue(ctx, c.now))) == 1, "a retried run is due")
 	lease = c.claimed(id).Lease
@@ -216,15 +221,14 @@ func (c contract) leasesAndJournal() {
 	c.expect(c.must(store.Cancel(ctx, id, "closed", c.now)), "an unfinished run is cancelled")
 	c.expect(!c.must(store.Cancel(ctx, id, "", c.now)), "a cancelled run isn't cancelled again")
 	c.expectLeaseLost(store.Renew(ctx, id, lease, time.Minute), "renewing after cancellation")
-	found = c.must(findRun(ctx, store, id))
+	found = c.find(id)
 	c.expect(found.Status == workflow.Cancelled && found.Error == "closed", "a cancelled run keeps its reason")
 	owner, _ = c.resume("late", "7")
 	c.expect(owner == "", "a cancelled run gives up its tokens")
 
 	c.expect(c.must(store.Prune(ctx, c.now)) == 0, "a run that finished at now isn't before it")
 	c.expect(c.must(store.Prune(ctx, c.now.Add(time.Second))) == 1, "a finished run is pruned")
-	_, exists, err := store.Find(ctx, id)
-	c.check(err)
+	_, exists := c.must2(store.Find(ctx, id))
 	c.expect(!exists, "a pruned run is gone")
 }
 
@@ -241,15 +245,14 @@ func (c contract) tokenOwnership() {
 
 	// One unfinished run owns a token at a time, from its start when it
 	// claims the token there.
-	c.check(errOf(store.Create(ctx, claiming(owner))))
+	_ = c.must(store.Create(ctx, claiming(owner)))
 	got, due := c.resume(token, `"early"`)
 	c.expect(got == owner && !due, "a run that claims a token at its start keeps the values sent before it waits")
 	_, err := store.Create(ctx, claiming(rival))
 	c.owned(err, token, owner, "creating a run that claims an owned token")
-	_, exists, err := store.Find(ctx, rival)
-	c.check(err)
+	_, exists := c.must2(store.Find(ctx, rival))
 	c.expect(!exists, "a run whose token was owned isn't saved")
-	c.check(errOf(store.Create(ctx, c.newRun(later))))
+	_ = c.must(store.Create(ctx, c.newRun(later)))
 	laterLease := c.must(store.Claim(ctx, later, time.Minute)).Lease
 	_, _, err = store.Wait(ctx, later, laterLease, token, 1)
 	c.owned(err, token, owner, "waiting for an owned token")
@@ -276,12 +279,6 @@ func (c contract) must2[T any](value T, ok bool, err error) (T, bool) {
 	return value, ok
 }
 
-func findRun(ctx context.Context, store workflow.Store, id workflow.RunID) (workflow.RunRecord, error) {
-	run, _, err := store.Find(ctx, id)
-
-	return run, err
-}
-
 func (c contract) uniqueKeys() {
 	c.t.Helper()
 	ctx, store := c.ctx, c.store
@@ -294,8 +291,7 @@ func (c contract) uniqueKeys() {
 
 	c.expect(c.must(store.Create(ctx, unique(first))) == "", "the first run with a key is created")
 	c.expect(c.must(store.Create(ctx, unique(second))) == first, "a second run with the key returns the first")
-	_, exists, err := store.Find(ctx, second)
-	c.check(err)
+	_, exists := c.must2(store.Find(ctx, second))
 	c.expect(!exists, "a run whose key was held isn't saved")
 	c.expect(c.must(store.Cancel(ctx, first, "", c.now)), "the run holding the key is cancelled")
 	c.expect(c.must(store.Create(ctx, unique(third))) == "", "a finished run gives up its key")
@@ -308,13 +304,13 @@ func (c contract) purging() {
 	run := c.newRun(id)
 	run.Purge = true
 
-	c.check(errOf(store.Create(ctx, run)))
+	_ = c.must(store.Create(ctx, run))
 	lease := c.claimed(id).Lease
 	step := workflow.Entry{Kind: workflow.KindStep, Name: "read bank details", Status: workflow.Completed, Tries: 1, Output: `"DE89"`, StartedAt: c.now, FinishedAt: c.now}
 	c.check(store.Record(ctx, id, lease, step))
 	c.check(store.Release(ctx, id, lease, workflow.Outcome{Status: workflow.Failed, Error: "secret"}, c.now))
 
-	record := c.must(findRun(ctx, store, id))
+	record := c.find(id)
 	c.expect(record.Status == workflow.Failed && record.Input == workflow.PurgedInput && record.Error == "" && len(record.Attributes) == 1, "a purged run loses its data but keeps its attributes, but it's %+v", record)
 	entries := c.must(store.Entries(ctx, id))
 	c.expect(len(entries) == 1 && entries[0].Name == "read bank details" && entries[0].Output == "", "a purged run's entries lose their outputs, but they're %+v", entries)
@@ -326,7 +322,7 @@ func (c contract) leaseFencing() {
 	ctx, store := c.ctx, c.store
 	id := workflow.RunID("0190a000-0000-7000-8000-000000000009")
 
-	c.check(errOf(store.Create(ctx, c.newRun(id))))
+	_ = c.must(store.Create(ctx, c.newRun(id)))
 	stale := c.claimed(id).Lease
 	currentClaim := c.must(store.Claim(ctx, id, time.Minute))
 	c.expect(currentClaim.State == workflow.Claimed, "a second worker reclaims an expired lease")
@@ -356,18 +352,18 @@ func (c contract) leaseFencing() {
 	c.expect(waiting && owner == id, "stale StopWaiting must not clear the active wait")
 
 	c.expectLeaseLost(store.SetAttributes(ctx, id, stale, map[string]string{"owner": "stale"}), "stale SetAttributes")
-	found := c.must(findRun(ctx, store, id))
+	found := c.find(id)
 	c.expect(found.Attributes["owner"] == "current", "stale SetAttributes must not overwrite attributes, got %+v", found.Attributes)
 
 	c.expectLeaseLost(store.Renew(ctx, id, stale, time.Minute), "stale Renew")
 	c.expectLeaseLost(store.Release(ctx, id, stale, workflow.Outcome{Status: workflow.Completed, Output: `"stale"`}, c.now), "stale Release(Completed)")
 	c.expectLeaseLost(store.Release(ctx, id, stale, workflow.Outcome{Status: workflow.Waiting}, c.now), "stale Release(Waiting)")
 	c.expectLeaseLost(store.Release(ctx, id, "", workflow.Outcome{Status: workflow.Completed, Output: `"empty"`}, c.now), "empty-lease Release")
-	c.expect(c.must(findRun(ctx, store, id)).Status == workflow.Running, "stale Release must leave run Running")
+	c.expect(c.find(id).Status == workflow.Running, "stale Release must leave run Running")
 
 	c.check(store.Renew(ctx, id, current, time.Minute))
 	c.check(store.Release(ctx, id, current, workflow.Outcome{Status: workflow.Completed, Output: `"current"`}, c.now))
-	finished := c.must(findRun(ctx, store, id))
+	finished := c.find(id)
 	c.expect(finished.Status == workflow.Completed && finished.Output == `"current"`, "current worker completes the run, got %+v", finished)
 
 	c.expectLeaseLost(store.Renew(ctx, id, current, time.Minute), "Renew after Release")
@@ -375,8 +371,4 @@ func (c contract) leaseFencing() {
 	_, _, err = store.Wait(ctx, id, current, "fenced.after", 1)
 	c.expectLeaseLost(err, "Wait after Release")
 	c.expectLeaseLost(store.SetAttributes(ctx, id, current, map[string]string{}), "SetAttributes after Release")
-}
-
-func errOf[T any](_ T, err error) error {
-	return err
 }

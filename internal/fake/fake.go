@@ -58,6 +58,42 @@ func (l *List[T]) All() []T {
 	return append([]T(nil), l.items...)
 }
 
+// A Sequence hands out a fake's answers in order, and then its fallback.
+// Its zero value is empty, and it's safe for concurrent use.
+type Sequence[A any] struct {
+	mu       sync.Mutex
+	answers  []A
+	fallback A
+}
+
+// Add appends answers to the ones still to hand out.
+func (s *Sequence[A]) Add(answers ...A) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answers = append(s.answers, answers...)
+}
+
+// WhenEmpty sets the answer that Next returns once every answer is taken.
+func (s *Sequence[A]) WhenEmpty(fallback A) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fallback = fallback
+}
+
+// Next takes the next answer, or returns the fallback, which is the zero A
+// unless WhenEmpty set one.
+func (s *Sequence[A]) Next() A {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.answers) == 0 {
+		return s.fallback
+	}
+	next := s.answers[0]
+	s.answers = s.answers[1:]
+
+	return next
+}
+
 type testKey struct{}
 
 // WithTest returns a copy of ctx that belongs to t, as a test client's

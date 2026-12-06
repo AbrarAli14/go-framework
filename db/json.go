@@ -1,7 +1,6 @@
 package db
 
 import (
-	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -359,8 +358,14 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
-		function := map[Dialect]string{Postgres: "jsonb_array_length", SQLite: "json_array_length"}[d]
-		return Expr{SQL: cmp.Or(function, "json_length") + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
+		function := "json_length"
+		switch d {
+		case Postgres:
+			function = "jsonb_array_length"
+		case SQLite:
+			function = "json_array_length"
+		}
+		return Expr{SQL: function + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
 	})
 }
 

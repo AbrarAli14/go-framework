@@ -15,8 +15,6 @@ import (
 	"go.laravel.com/view"
 )
 
-// viewNamespaces returns the views of Laravel and its packages, by
-// namespace.
 func viewNamespaces(packages map[string]fs.FS) map[string]fs.FS {
 	namespaces := views.Namespaces()
 	maps.Copy(namespaces, packages)
@@ -46,8 +44,6 @@ func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(c
 	})
 }
 
-// otherViewFuncs returns the view functions of the packages, then the
-// application's, or nil when there are none.
 func otherViewFuncs(packages []func(ctx context.Context) template.FuncMap, app func(ctx context.Context) template.FuncMap) func(ctx context.Context) template.FuncMap {
 	if app != nil {
 		packages = append(slices.Clip(packages), app)

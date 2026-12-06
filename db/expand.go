@@ -10,7 +10,7 @@ import (
 // In expands a slice or array into comma-separated ? placeholders for a raw
 // query:
 //
-//	err := db.Select(ctx, &users, "select * from users where role in (?)", db.In([]string{"admin", "editor"}))
+//	users, err := db.Select[User](ctx, "select * from users where role in (?)", db.In([]string{"admin", "editor"}))
 //
 // Passing a non-slice or an empty slice produces an [Expr] that fails the query
 // before any SQL runs, because `in ()` is invalid SQL. Check for empty slices
@@ -34,23 +34,11 @@ func elements(values any) ([]any, bool) {
 	case []any:
 		return s, true
 	case []int64:
-		out := make([]any, len(s))
-		for i, v := range s {
-			out[i] = v
-		}
-		return out, true
+		return sliceElements(s), true
 	case []int:
-		out := make([]any, len(s))
-		for i, v := range s {
-			out[i] = v
-		}
-		return out, true
+		return sliceElements(s), true
 	case []string:
-		out := make([]any, len(s))
-		for i, v := range s {
-			out[i] = v
-		}
-		return out, true
+		return sliceElements(s), true
 	}
 
 	list := reflect.ValueOf(values)
@@ -63,6 +51,15 @@ func elements(values any) ([]any, bool) {
 	}
 
 	return out, true
+}
+
+func sliceElements[T any](s []T) []any {
+	out := make([]any, len(s))
+	for i, v := range s {
+		out[i] = v
+	}
+
+	return out
 }
 
 func placeholders(n int) string {
@@ -87,43 +84,54 @@ func Rows(rows any, columns ...string) Expr {
 		return Expr{err: errors.New("db: Rows needs at least one row and one column")}
 	}
 
-	tuple := "(" + placeholders(len(columns)) + ")"
-	var args []any
+	var cachedType reflect.Type
+	var cachedFields map[string][]int
+	structFields := func(t reflect.Type) map[string][]int {
+		if t != cachedType {
+			cachedType = t
+			fields := Fields(t)
+			cachedFields = make(map[string][]int, len(fields))
+			for _, f := range fields {
+				cachedFields[f.Column] = f.Index
+			}
+		}
+		return cachedFields
+	}
+
+	args := make([]any, 0, list.Len()*len(columns))
 	for i := range list.Len() {
-		row, err := rowValues(list.Index(i), columns)
+		var err error
+		args, err = appendRowValues(args, list.Index(i), columns, structFields)
 		if err != nil {
 			return Expr{err: err}
 		}
-		args = append(args, row...)
 	}
+
+	tuple := "(" + placeholders(len(columns)) + ")"
 
 	return expanded(strings.TrimSuffix(strings.Repeat(tuple+", ", list.Len()), ", "), args)
 }
 
-// rowValues returns a struct's or a map's values for the columns.
-func rowValues(row reflect.Value, columns []string) ([]any, error) {
+// appendRowValues appends a struct's or a map's values for columns to args.
+func appendRowValues(args []any, row reflect.Value, columns []string, structFields func(reflect.Type) map[string][]int) ([]any, error) {
 	for row.Kind() == reflect.Pointer || row.Kind() == reflect.Interface {
 		if row.IsNil() {
 			return nil, errors.New("db: Rows was given a nil row")
 		}
 		row = row.Elem()
 	}
-	values := make([]any, len(columns))
 	switch row.Kind() {
 	case reflect.Map:
-		for i, column := range columns {
+		for _, column := range columns {
 			value := row.MapIndex(reflect.ValueOf(column))
 			if !value.IsValid() {
 				return nil, fmt.Errorf("db: Rows was given a row without the column %s", column)
 			}
-			values[i] = value.Interface()
+			args = append(args, value.Interface())
 		}
 	case reflect.Struct:
-		fields := map[string][]int{}
-		for _, f := range Fields(row.Type()) {
-			fields[f.Column] = f.Index
-		}
-		for i, column := range columns {
+		fields := structFields(row.Type())
+		for _, column := range columns {
 			index, ok := fields[column]
 			if !ok {
 				return nil, fmt.Errorf("db: Rows was given %s, which has no field for the column %s", row.Type(), column)
@@ -132,13 +140,13 @@ func rowValues(row reflect.Value, columns []string) ([]any, error) {
 			if err != nil {
 				return nil, fmt.Errorf("db: Rows can't read the column %s of %s: %w", column, row.Type(), err)
 			}
-			values[i] = field.Interface()
+			args = append(args, field.Interface())
 		}
 	default:
 		return nil, fmt.Errorf("db: Rows needs rows that are structs or db.Values, but it was given %s", row.Type())
 	}
 
-	return values, nil
+	return args, nil
 }
 
 // expanded returns raw SQL with its [Expr] arguments written in place.

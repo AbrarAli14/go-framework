@@ -156,13 +156,16 @@ func Query(query url.Values) string {
 // requires, keeping slashes when path is set. Build a request's path and
 // query with it, so the request sends what was signed.
 func Escape(value string, path bool) string {
+	const hexDigits = "0123456789ABCDEF"
+
 	var escaped strings.Builder
-	for _, b := range []byte(value) {
+	for i := range len(value) {
+		b := value[i]
 		switch {
 		case 'A' <= b && b <= 'Z', 'a' <= b && b <= 'z', '0' <= b && b <= '9', b == '-', b == '.', b == '_', b == '~', path && b == '/':
 			escaped.WriteByte(b)
 		default:
-			escaped.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{b})))
+			escaped.Write([]byte{'%', hexDigits[b>>4], hexDigits[b&0xf]})
 		}
 	}
 

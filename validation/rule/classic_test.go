@@ -165,11 +165,7 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		actual := map[string][]string{}
-		for field, messages := range failed.All() {
-			actual[field] = messages
-		}
-		if diff := cmp.Diff(f.expected(), actual); diff != "" {
+		if diff := cmp.Diff(f.expected(), errorMap(failed)); diff != "" {
 			raw, _ := json.Marshal(f)
 			failures = append(failures, fmt.Sprintf("%s (-want +got):\n%s", raw, diff))
 		}

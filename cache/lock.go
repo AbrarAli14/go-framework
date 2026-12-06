@@ -54,7 +54,7 @@ func (l *AtomicLock) Acquire(ctx context.Context) (bool, error) {
 	if l.ttl <= 0 {
 		return false, fmt.Errorf("cache: the lock %s was restored, so it has no lifetime to be acquired for", l.name)
 	}
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 
 	return c.store.AcquireLock(ctx, c.prefix+l.name, l.owner, l.ttl)
 }
@@ -158,14 +158,14 @@ func (l *AtomicLock) RefreshFor(ctx context.Context, ttl time.Duration) (bool, e
 	if l.owner == "" {
 		return false, nil
 	}
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 
 	return c.store.AcquireLock(ctx, c.prefix+l.name, l.owner, ttl)
 }
 
 // IsLocked reports whether any owner currently holds the lock.
 func (l *AtomicLock) IsLocked(ctx context.Context) (bool, error) {
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 	owner, err := c.store.LockOwner(ctx, c.prefix+l.name)
 
 	return owner != "", err
@@ -173,7 +173,7 @@ func (l *AtomicLock) IsLocked(ctx context.Context) (bool, error) {
 
 // IsOwned reports whether this lock's owner token currently holds the lock.
 func (l *AtomicLock) IsOwned(ctx context.Context) (bool, error) {
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 	owner, err := c.store.LockOwner(ctx, c.prefix+l.name)
 
 	return owner != "" && owner == l.owner, err
@@ -186,7 +186,7 @@ func (l *AtomicLock) Release(ctx context.Context) (bool, error) {
 	if l.owner == "" {
 		return false, nil
 	}
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 
 	return c.store.ReleaseLock(context.WithoutCancel(ctx), c.prefix+l.name, l.owner)
 }
@@ -194,7 +194,7 @@ func (l *AtomicLock) Release(ctx context.Context) (bool, error) {
 // ForceRelease deletes the lock regardless of who holds it. Like
 // [AtomicLock.Release], it detaches from ctx cancellation.
 func (l *AtomicLock) ForceRelease(ctx context.Context) error {
-	c := l.cache.in(ctx)
+	c := l.cache.Resolve(ctx)
 	_, err := c.store.ReleaseLock(context.WithoutCancel(ctx), c.prefix+l.name, "")
 
 	return err

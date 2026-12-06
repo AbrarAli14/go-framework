@@ -92,7 +92,6 @@ func init() {
 	}
 }
 
-// receives reports whether the listener receives events of type t.
 func (l Listener) receives(t reflect.Type) bool {
 	if l.only != nil && !l.only(t) {
 		return false
@@ -156,7 +155,6 @@ func Dispatch(ctx context.Context, event any) error {
 	return scope.Get[interface{ Events() *Dispatcher }](ctx, "event.Dispatch").Events().Dispatch(ctx, event)
 }
 
-// mutedKey is the context key of [Muted].
 type mutedKey struct{}
 
 // Muted returns a copy of ctx for which dispatched events reach neither
@@ -238,8 +236,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 	})
 }
 
-// runsAtDispatch reports whether the event runs all of its listeners when
-// it's dispatched, as its AtDispatch method says.
 func runsAtDispatch(event any) bool {
 	e, ok := event.(interface{ AtDispatch() bool })
 

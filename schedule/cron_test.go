@@ -90,3 +90,34 @@ func TestExpressionsThatArentValid(t *testing.T) {
 		}
 	}
 }
+
+func TestSubMinuteTaskNextRespectsCronSchedule(t *testing.T) {
+	task := newTask(runFunc, "ping").EveryFiveSeconds().Weekdays()
+	tests := []struct {
+		name  string
+		after time.Time
+		want  time.Time
+	}{
+		{
+			name:  "within same minute",
+			after: time.Date(2026, time.October, 9, 12, 0, 20, 0, time.UTC),
+			want:  time.Date(2026, time.October, 9, 12, 0, 25, 0, time.UTC),
+		},
+		{
+			name:  "across matching minute boundary",
+			after: time.Date(2026, time.October, 9, 12, 0, 55, 0, time.UTC),
+			want:  time.Date(2026, time.October, 9, 12, 1, 0, 0, time.UTC),
+		},
+		{
+			name:  "across non-matching minute boundary",
+			after: time.Date(2026, time.October, 9, 23, 59, 55, 0, time.UTC),
+			want:  time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC),
+		},
+	}
+	for _, test := range tests {
+		got, ok := task.next(test.after)
+		if !ok || !got.Equal(test.want) {
+			t.Errorf("%s: next(%s) = %s, %t, want %s", test.name, test.after, got, ok, test.want)
+		}
+	}
+}

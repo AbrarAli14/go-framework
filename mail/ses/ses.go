@@ -23,6 +23,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/aws"
+	"go.laravel.com/internal/refusal"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/mail"
 )
@@ -60,9 +61,8 @@ type tag struct {
 }
 
 type request struct {
-	FromEmailAddress string
-	Destination      destination
-	Content          struct {
+	Destination destination
+	Content     struct {
 		Raw struct {
 			Data []byte
 		}
@@ -88,7 +88,6 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	}
 
 	body := request{
-		FromEmailAddress: email.From.Email,
 		Destination: destination{
 			ToAddresses:  emails(email.To),
 			CcAddresses:  emails(email.CC),
@@ -124,15 +123,7 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 		return fmt.Errorf("ses: couldn't send the email: %w", err)
 	}
 	if !res.Successful() {
-		var rejection struct {
-			Message string `json:"message"`
-		}
-		message := strings.TrimSpace(res.Text())
-		if json.Unmarshal(res.Body, &rejection) == nil && rejection.Message != "" {
-			message = rejection.Message
-		}
-
-		return &mail.RejectedError{Provider: "SES", Status: res.Status, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.Status, message)}
+		return &mail.RejectedError{Provider: "SES", Status: res.Status, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.Status, refusal.Message(res))}
 	}
 
 	var created struct {

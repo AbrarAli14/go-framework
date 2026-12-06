@@ -262,7 +262,6 @@ func paramsOf(params []any) (Params, error) {
 	return values, nil
 }
 
-// lookup finds the route named name.
 func (g *Generator) lookup(name string) (NamedRoute, bool) {
 	if g.Lookup == nil {
 		return NamedRoute{}, false

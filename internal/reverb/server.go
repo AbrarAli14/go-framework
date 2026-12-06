@@ -35,7 +35,8 @@ const logCapacity = 1024
 func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, activity Log) error {
 	s := newServer(settings, activity)
 	var protocols http.Protocols
-	// Browsers open WebSockets over HTTP/1.1...
+	// Browsers open WebSockets over HTTP/1.1, and only its connections can
+	// be hijacked.
 	protocols.SetHTTP1(true)
 	server := &http.Server{
 		Handler:           s.routes(settings),

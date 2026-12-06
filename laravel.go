@@ -854,7 +854,6 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 	}, drivers...)
 }
 
-// openConnections opens the named connections in config.Database.Connections.
 func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
@@ -952,9 +951,7 @@ func useDefaultConnection(database *config.Database) error {
 	if !ok {
 		return fmt.Errorf("laravel: DB_CONNECTION is set to %q, which isn't a connection in config.Database.Connections", database.Default)
 	}
-	database.URL, database.WriteURL, database.ReadHosts, database.Sticky = connection.URL, connection.WriteURL, connection.ReadHosts, connection.Sticky
-	database.MaxConnections = connection.MaxConnections
-	database.TimePrecision, database.MaxLifetime = connection.TimePrecision, connection.MaxLifetime
+	database.Connection = connection
 
 	return nil
 }

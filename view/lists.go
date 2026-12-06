@@ -137,7 +137,6 @@ func fieldType(t reflect.Type, path string) reflect.Type {
 	return t
 }
 
-// interfaceOf returns the value v holds, or nil for the zero Value.
 func interfaceOf(v reflect.Value) any {
 	if !v.IsValid() {
 		return nil
@@ -146,7 +145,6 @@ func interfaceOf(v reflect.Value) any {
 	return v.Interface()
 }
 
-// join joins a list's items, as they display, with separator between them.
 func join(separator string, list any) (string, error) {
 	_, items, err := elements(list)
 	texts := make([]string, len(items))
@@ -157,7 +155,6 @@ func join(separator string, list any) (string, error) {
 	return strings.Join(texts, separator), err
 }
 
-// first returns a list's first item, or nil for an empty list.
 func first(list any) (any, error) {
 	_, items, err := elements(list)
 	if err != nil || len(items) == 0 {
@@ -167,7 +164,6 @@ func first(list any) (any, error) {
 	return items[0].Interface(), nil
 }
 
-// last returns a list's last item, or nil for an empty list.
 func last(list any) (any, error) {
 	_, items, err := elements(list)
 	if err != nil || len(items) == 0 {
@@ -211,7 +207,6 @@ func sortList(args ...any) (any, error) {
 	return collect(elem, sorted), err
 }
 
-// reverse returns a list with its items in the opposite order.
 func reverse(list any) (any, error) {
 	elem, items, err := elements(list)
 	slices.Reverse(items)
@@ -219,7 +214,6 @@ func reverse(list any) (any, error) {
 	return collect(elem, items), err
 }
 
-// unique returns a list without the items that equal an earlier one.
 func unique(list any) (any, error) {
 	elem, items, err := elements(list)
 	if err != nil {
@@ -240,7 +234,6 @@ func unique(list any) (any, error) {
 	return collect(elem, kept), nil
 }
 
-// pluck returns a field of each of a list's items.
 func pluck(path string, list any) ([]any, error) {
 	_, items, err := elements(list)
 	if err != nil {
@@ -289,7 +282,6 @@ func groupBy(path string, list any) ([]group, error) {
 	return groups, nil
 }
 
-// batch splits a list into rows of size items, with fewer in the last row.
 func batch(size int, list any) ([][]any, error) {
 	if size < 1 {
 		return nil, fmt.Errorf("a batch's size must be at least 1, not %d", size)
@@ -415,7 +407,7 @@ func seq(args ...int) ([]int, error) {
 		return nil, fmt.Errorf("seq takes a last number, a first and a last, or a first, a step, and a last, but has %d arguments", len(args))
 	}
 	if step == 0 {
-		return nil, fmt.Errorf("seq's step can't be 0")
+		return nil, errors.New("seq's step can't be 0")
 	}
 
 	var numbers []int
@@ -464,7 +456,6 @@ func compare(a, b reflect.Value) (int, error) {
 	return 0, fmt.Errorf("%s and %s can't be compared", a.Type(), b.Type())
 }
 
-// exact returns a numeric.Decimal or an integer as a Decimal.
 func exact(v reflect.Value) (numeric.Decimal, bool) {
 	switch {
 	case v.Type() == decimalType:
@@ -489,11 +480,8 @@ func keyOf(v reflect.Value) any {
 	return interfaceOf(v)
 }
 
-// A decimalKey is a numeric.Decimal's number without trailing zeros.
 type decimalKey string
 
-// trimZeros removes the zeros at the end of a decimal's fraction, and its
-// point when nothing follows it.
 func trimZeros(number string) string {
 	if !strings.Contains(number, ".") {
 		return number

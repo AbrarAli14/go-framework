@@ -63,43 +63,29 @@ type UniqueRule[T any] struct {
 // or pointer to a struct other than T or T's ID type.
 func (u UniqueRule[T]) Ignore(target any) UniqueRule[T] {
 	s := u.lookup.modelSchema()
+	u.ignore = nil
 	if target == nil {
-		u.ignore = nil
-
 		return u
 	}
 
 	v := reflect.ValueOf(target)
-	switch v.Type() {
-	case s.model:
-		u.ignore = s.keyOf(v)
-
-		return u
-	case reflect.PointerTo(s.model):
-		if v.IsNil() {
-			u.ignore = nil
-
-			return u
-		}
-		u.ignore = s.keyOf(v.Elem())
-
-		return u
-	}
-
 	t := v.Type()
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	elem := t
+	if elem.Kind() == reflect.Pointer {
+		elem = elem.Elem()
 	}
-	if t.Kind() == reflect.Struct && t != s.key.typ {
+	switch {
+	case t == s.model:
+		u.ignore = s.keyOf(v)
+	case t == reflect.PointerTo(s.model):
+		if !v.IsNil() {
+			u.ignore = s.keyOf(v.Elem())
+		}
+	case elem.Kind() == reflect.Struct && elem != s.key.typ:
 		panic(fmt.Sprintf("model: Unique[%s].Ignore takes a %s, *%[1]s, or an ID, not %T", s.name, s.name, target))
+	case !scalar.IsNil(target):
+		u.ignore = target
 	}
-	if v.Kind() == reflect.Pointer && v.IsNil() {
-		u.ignore = nil
-
-		return u
-	}
-
-	u.ignore = target
 
 	return u
 }
@@ -107,7 +93,7 @@ func (u UniqueRule[T]) Ignore(target any) UniqueRule[T] {
 // IgnoreCase makes the uniqueness check compare text without regard to case,
 // using lower(column) = lower(value) across PostgreSQL, MySQL, and SQLite:
 //
-//	rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[User]().IgnoreCase())
+//	rule.Field(&f.Username, rule.Required, model.Unique[User]("username").IgnoreCase())
 func (u UniqueRule[T]) IgnoreCase() UniqueRule[T] {
 	u.lookup.ignoreCase = true
 
@@ -341,11 +327,7 @@ func inferRuleColumn(s *schema, path string) string {
 		col = col[i+1:]
 	}
 	if _, ok := s.lookup(col); !ok {
-		columns := make([]string, len(s.fields))
-		for i, f := range s.fields {
-			columns[i] = f.Column
-		}
-		panic(fmt.Sprintf("model: Unique[%s]() inferred column %q from field %q, but %s has no such column (its columns are %s; pass the column name explicitly, as in model.Unique[%[1]s](\"column\"))", s.name, col, path, s.name, strings.Join(columns, ", ")))
+		panic(fmt.Sprintf("model: Unique[%s]() inferred column %q from field %q, but %s has no such column (its columns are %s; pass the column name explicitly, as in model.Unique[%[1]s](\"column\"))", s.name, col, path, s.name, strings.Join(s.columnNames, ", ")))
 	}
 
 	return col

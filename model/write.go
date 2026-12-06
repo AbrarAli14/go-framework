@@ -171,13 +171,14 @@ func creator[T, R any](m *T, relation, operation string) (func(context.Context, 
 
 	if r.kind.joined() {
 		j := r.joinFor(s, related, s.keyOf(v))
+		modelSchema := schemaOf[R]()
 		return func(ctx context.Context, m *R) error {
 			return db.Transaction(ctx, func(ctx context.Context) error {
 				if err := Create(ctx, m); err != nil {
 					return err
 				}
 
-				return j.insert(ctx, []any{schemaFor(related.model).keyOf(reflect.ValueOf(m).Elem())}, nil)
+				return j.insert(ctx, []any{modelSchema.keyOf(reflect.ValueOf(m).Elem())}, nil)
 			})
 		}, nil
 	}
@@ -244,7 +245,6 @@ func writeSchema[T any](operation string) *schema {
 	return s
 }
 
-// create sets the timestamps of the model that v holds and inserts it.
 func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	at := stampTime(ctx)
 	stamp(v, s.createdAt, at, true)
@@ -374,8 +374,6 @@ func Decrement[T any](ctx context.Context, m *T, column string, by int64) error 
 	return Update(ctx, m, db.Values{column: adding(ctx, column, -by)})
 }
 
-// adding returns the expression that adds by to column on ctx's
-// connection.
 func adding(ctx context.Context, column string, by int64) db.Expr {
 	return db.Raw(quote(db.From(ctx), column)+" + ?", by)
 }
@@ -434,11 +432,11 @@ func Delete[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Delete")
 	remove := func(ctx context.Context) error {
 		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
-		if err == nil && deleted == 0 {
-			return &db.NotFoundError{Table: s.table}
-		}
 		if err != nil {
 			return err
+		}
+		if deleted == 0 {
+			return &db.NotFoundError{Table: s.table}
 		}
 
 		return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
@@ -604,8 +602,8 @@ func Keys[T any](models []T) []any {
 // the unique constraint violation and returns the existing row with created
 // set to false.
 func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
-	s := schemaOf[T]()
 	query := Query[T]()
+	s := query.schema
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		query = query.Where(column, "=", attributes[column])
 	}
@@ -823,7 +821,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return err
 	}
 
-	return db.Table(s.table).Select(s.columns...).On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return s.readBack(ctx, conn, v, key)
 }
 
 // insertDefaults inserts a row whose columns all take their database defaults
@@ -841,7 +839,13 @@ func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Valu
 		return err
 	}
 
-	return db.Table(s.table).Select(s.columns...).On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return s.readBack(ctx, conn, v, key)
+}
+
+// readBack scans the stored row whose ID is key into v, reading from the
+// writer so the row is there on a replica-backed connection.
+func (s *schema) readBack(ctx context.Context, conn *db.DB, v reflect.Value, key any) error {
+	return s.baseQuery.On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // update sets values on the model's row and scans the returned columns of

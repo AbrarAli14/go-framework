@@ -274,7 +274,7 @@ func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
 		PrevCursor  *string `json:"prev_cursor"`
 		PrevPageURL *string `json:"prev_page_url"`
 	}{
-		Data:        nonNil(p.items),
+		Data:        p.items,
 		Path:        p.links.path,
 		PerPage:     p.size,
 		NextCursor:  encoded(p.next),

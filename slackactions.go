@@ -40,5 +40,5 @@ func (j runSlackAction) Handle(ctx context.Context) error {
 	}
 	bot := scope.Get[interface{ Slack() *slack.Bot }](ctx, "laravel.runSlackAction").Slack()
 
-	return bot.Run(ctx, j.Action, data)
+	return settle(bot.Run(ctx, j.Action, data))
 }

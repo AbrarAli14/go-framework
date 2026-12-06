@@ -32,7 +32,6 @@ type sent struct {
 	stream   *http.Response
 }
 
-// send sends a request, and retries it as the client was set to.
 func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool) (result sent, err error) {
 	if c.err != nil {
 		return sent{}, invalidError{c.err}
@@ -58,7 +57,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		deadline = time.Now().Add(c.totalTimeout)
 	}
 	for attempt := 1; ; attempt++ {
-		spanCtx, span := startSpan(ctx, method, u, attempt)
+		spanCtx, span := c.startSpan(ctx, method, u, attempt)
 		result, err = c.attempt(spanCtx, client, method, u, body, streaming, c.attemptTimeout(deadline))
 		// A streamed response's span lasts until its body is read or
 		// closed.
@@ -84,7 +83,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return sent{}, &ConnectionError{URL: redact(u.String()), Err: cause.Of(ctx)}
+			return sent{}, &ConnectionError{URL: c.displayURL(u), Err: cause.Of(ctx)}
 		case <-timer.C:
 		}
 	}
@@ -160,12 +159,12 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 	hres, err := client.Do(req)
 	if err != nil {
 		done()
-		err = connectionError(ctx, attemptCtx, u, err)
+		err = connectionError(ctx, attemptCtx, c.displayURL(u), err)
 		c.log(ctx, req, 0, err, started)
 		return sent{}, err
 	}
 
-	res := &Response{Status: hres.StatusCode, Header: hres.Header, URL: u}
+	res := &Response{Status: hres.StatusCode, Header: hres.Header, URL: u, redactURL: c.redactURL}
 	if hres.Request != nil {
 		res.URL = hres.Request.URL
 	}
@@ -176,7 +175,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 		hres.Body.Close()
 		done()
 		if err != nil {
-			err = connectionError(ctx, attemptCtx, u, err)
+			err = connectionError(ctx, attemptCtx, c.displayURL(u), err)
 			c.log(ctx, req, 0, err, started)
 			return sent{}, err
 		}
@@ -187,7 +186,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 		done()
 	default:
 		watch.reset()
-		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: redact(u.String()), done: done, watch: watch}
+		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: c.displayURL(u), done: done, watch: watch}
 	}
 	c.log(ctx, req, res.Status, nil, started)
 
@@ -206,7 +205,10 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 func (c *Client) request(ctx context.Context, method string, u *url.URL, body *outgoing) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return nil, invalidError{fmt.Errorf("httpclient: the request to %s can't be made: %w", redact(u.String()), err)}
+		if c.redactURL {
+			err = withoutURL(err)
+		}
+		return nil, invalidError{fmt.Errorf("httpclient: the request to %s can't be made: %w", c.displayURL(u), err)}
 	}
 	req.Header = c.header.Clone()
 	telemetry.Propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
@@ -249,17 +251,14 @@ func (e invalidError) Unwrap() error { return e.error }
 func (invalidError) TraceSummary() (string, string) { return "invalid", "the HTTP request is invalid" }
 
 // connectionError returns the error of an attempt that got no response.
-func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) error {
+func connectionError(ctx, attemptCtx context.Context, target string, err error) error {
 	// The standard error repeats the URL with its query string.
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		err = urlErr.Err
-	}
+	err = withoutURL(err)
 	if errors.Is(err, ErrNotFaked) {
 		return err
 	}
 
-	failed := &ConnectionError{URL: redact(u.String()), Err: err}
+	failed := &ConnectionError{URL: target, Err: err}
 	var netErr net.Error
 	switch {
 	case ctx.Err() != nil:
@@ -273,11 +272,10 @@ func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) err
 	return failed
 }
 
-// log logs a debug line for an attempt.
 func (c *Client) log(ctx context.Context, req *http.Request, status int, err error, started time.Time) {
 	elapsed := time.Since(started)
 	durationMS := float64(elapsed.Microseconds()) / 1000
-	target := req.Method + " " + redact(req.URL.String())
+	target := req.Method + " " + c.displayURL(req.URL)
 	if err != nil {
 		c.logger.DebugContext(ctx, target+" failed", "error", err, "duration_ms", durationMS)
 		return

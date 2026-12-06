@@ -366,13 +366,9 @@ type flagged interface {
 	Flags(flags *flag.FlagSet)
 }
 
-type withArguments interface {
-	Arguments() []Argument
-}
-
 // arguments returns the arguments the command describes.
 func arguments(c Command) []Argument {
-	if described, ok := c.(withArguments); ok {
+	if described, ok := c.(interface{ Arguments() []Argument }); ok {
 		return described.Arguments()
 	}
 
@@ -427,9 +423,11 @@ func (f counterFlag) Set(value string) error {
 	return nil
 }
 
-// global are the names of the options every command accepts, which help
-// lists apart from the command's own.
-var global = []struct{ short, long, help string }{
+type globalFlag struct{ short, long, help string }
+
+// globalFlags are the options every command accepts, which help lists apart
+// from the command's own.
+var globalFlags = []globalFlag{
 	{"q", "quiet", "Show errors only"},
 	{"v", "verbose", "Increase output detail (-v, -vv, -vvv)"},
 	{"n", "no-interaction", "Use prompt defaults without asking questions"},
@@ -438,7 +436,7 @@ var global = []struct{ short, long, help string }{
 
 func isGlobal(name string) bool {
 	return name == "vv" || name == "vvv" ||
-		slices.ContainsFunc(global, func(g struct{ short, long, help string }) bool { return g.short == name || g.long == name })
+		slices.ContainsFunc(globalFlags, func(g globalFlag) bool { return g.short == name || g.long == name })
 }
 
 // declare returns the flag set with the command's options and the options
@@ -795,9 +793,9 @@ func commandHelp(program string, c Command, flags *flag.FlagSet, colors terminal
 		}
 		fmt.Fprintf(&b, "%s\n          %s\n\n", name, help)
 	})
-	for i, option := range global {
+	for i, option := range globalFlags {
 		fmt.Fprintf(&b, "  %s, %s\n          %s", accent("-"+option.short), accent("--"+option.long), option.help)
-		if i < len(global)-1 {
+		if i < len(globalFlags)-1 {
 			b.WriteString("\n\n")
 		}
 	}
@@ -823,9 +821,9 @@ func listing(program string, commands []Command, colors terminal.Colors) string 
 		return cmp.Or(cmp.Compare(namespace(a), namespace(b)), cmp.Compare(a.Name(), b.Name()))
 	})
 
-	options := make([]string, len(global))
+	options := make([]string, len(globalFlags))
 	width := 0
-	for i, option := range global {
+	for i, option := range globalFlags {
 		options[i] = "-" + option.short + ", --" + option.long
 		width = max(width, len(options[i]))
 	}
@@ -839,7 +837,7 @@ func listing(program string, commands []Command, colors terminal.Colors) string 
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Laravel for Go\n\n%s %s %s %s\n\n%s", heading("Usage:"), accent(program), muted("[OPTIONS]"), muted("<COMMAND>"), heading("Options:"))
-	for i, option := range global {
+	for i, option := range globalFlags {
 		fmt.Fprintf(&b, "\n  %s  %s", accent(fmt.Sprintf("%-*s", width, options[i])), option.help)
 	}
 	b.WriteString("\n\n" + heading("Commands:"))

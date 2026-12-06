@@ -33,7 +33,6 @@ func testEnvironment(t *testing.T, vars map[string]string) environment {
 	}
 }
 
-// writeFile writes contents to name in dir and returns its path.
 func writeFile(t *testing.T, dir, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

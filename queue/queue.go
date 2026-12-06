@@ -430,14 +430,12 @@ func flattenJobs(jobs []any) []any {
 	var out []any
 	for i, item := range jobs {
 		rv := reflect.ValueOf(item)
-		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().PkgPath() == "" {
+		if isUnnamedSlice(rv) {
 			if out == nil {
 				out = make([]any, 0, len(jobs)+rv.Len()-1)
 				out = append(out, jobs[:i]...)
 			}
-			for j := range rv.Len() {
-				out = append(out, flattenJobs([]any{rv.Index(j).Interface()})...)
-			}
+			out = appendFlattened(out, rv)
 			continue
 		}
 		if out != nil {
@@ -449,6 +447,23 @@ func flattenJobs(jobs []any) []any {
 	}
 
 	return jobs
+}
+
+func isUnnamedSlice(v reflect.Value) bool {
+	return v.IsValid() && v.Kind() == reflect.Slice && v.Type().PkgPath() == ""
+}
+
+func appendFlattened(out []any, rv reflect.Value) []any {
+	for i := range rv.Len() {
+		item := rv.Index(i).Interface()
+		if nested := reflect.ValueOf(item); isUnnamedSlice(nested) {
+			out = appendFlattened(out, nested)
+		} else {
+			out = append(out, item)
+		}
+	}
+
+	return out
 }
 
 // routed is a job ready to send: its payload, the value it was encoded
@@ -470,20 +485,21 @@ func (q *Queue) routed(ctx context.Context, e encoded, options Options) routed {
 // pushAll pushes Bulk's jobs, grouping those of one connection and queue.
 func (q *Queue) pushAll(ctx context.Context, all []routed) error {
 	delay := q.delayAt(ctx)
+	type route struct{ connection, queue string }
 	var group [][]byte
-	var target [2]string
+	var target route
 	flush := func() error {
 		if len(group) == 0 {
 			return nil
 		}
-		driver := q.shared.cfg.Connections[target[0]].Driver
+		driver := q.shared.cfg.Connections[target.connection].Driver
 		payloads := group
 		group = nil
 		if bulk, ok := driver.(BulkPusher); ok {
-			return bulk.PushBulk(ctx, target[1], payloads)
+			return bulk.PushBulk(ctx, target.queue, payloads)
 		}
 		for _, payload := range payloads {
-			if err := driver.Push(ctx, target[1], payload, 0); err != nil {
+			if err := driver.Push(ctx, target.queue, payload, 0); err != nil {
 				return err
 			}
 		}
@@ -504,16 +520,13 @@ func (q *Queue) pushAll(ctx context.Context, all []routed) error {
 			}
 			continue
 		}
-		if target != [2]string{job.connection, job.queue} {
+		if next := (route{job.connection, job.queue}); target != next {
 			if err := flush(); err != nil {
 				return err
 			}
-			target = [2]string{job.connection, job.queue}
+			target = next
 		}
-		if err := job.p.carry(ctx); err != nil {
-			return err
-		}
-		data, err := job.p.encode()
+		data, err := job.p.marshal(ctx)
 		if err != nil {
 			return err
 		}
@@ -594,8 +607,8 @@ func (q *Queue) encode(job any) (encoded, Options, error) {
 	options := optionsOf(job)
 	if options.DebounceFor > 0 {
 		e.DebounceID = d.name
-		if d.debounceID != nil {
-			e.DebounceID = d.debounceID(job)
+		if debounced, ok := job.(interface{ DebounceID() string }); ok {
+			e.DebounceID = debounced.DebounceID()
 		}
 	}
 
@@ -673,11 +686,7 @@ func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error
 	if err != nil {
 		return err
 	}
-	err = p.carry(ctx)
-	var data []byte
-	if err == nil {
-		data, err = p.encode()
-	}
+	data, err := p.marshal(ctx)
 	if err == nil {
 		err = driver.Push(ctx, job.queue, data, delay)
 	}

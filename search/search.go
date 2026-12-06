@@ -118,20 +118,15 @@ type Searcher struct {
 // methods it defines.
 type index struct {
 	Index
-	// table is the model's table.
 	table string
 	// indexed adds the model's SearchIndexed clauses to a query of its
 	// rows, or is nil.
-	indexed func(q *db.Query) *db.Query
-	// needsReindex reports whether the model defines SearchNeedsReindex.
+	indexed      func(q *db.Query) *db.Query
 	needsReindex bool
 	// doc is the type that the model's SearchDocument method returns, or
 	// nil when the model has none and documents hold its own fields.
-	doc reflect.Type
-	// columns holds the model's columns.
-	columns map[string]bool
-	// embeddingInput reports whether the model defines
-	// SearchEmbeddingInput.
+	doc            reflect.Type
+	columns        map[string]bool
 	embeddingInput bool
 }
 
@@ -222,7 +217,7 @@ func (s *Searcher) declare(m any) (*index, error) {
 		if method.Type.NumIn() != 1 || method.Type.NumOut() != 1 || method.Type.Out(0).Kind() != reflect.Int {
 			return nil, fmt.Errorf("search: %s's SearchEmbeddingDimensions has the wrong signature: it's func (%s) SearchEmbeddingDimensions() int", t, t.Name())
 		}
-		if ix.Dimensions = reflect.New(t).MethodByName("SearchEmbeddingDimensions").Call(nil)[0].Interface().(int); ix.Dimensions < 1 {
+		if ix.Dimensions = int(reflect.New(t).MethodByName("SearchEmbeddingDimensions").Call(nil)[0].Int()); ix.Dimensions < 1 {
 			return nil, fmt.Errorf("search: %s's SearchEmbeddingDimensions returns %d, but an embedding has at least 1 dimension; return your embedding model's dimensions, such as 1536", t, ix.Dimensions)
 		}
 		if _, tagged := ix.Field(EmbeddingColumn); tagged {
@@ -362,11 +357,11 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		return Result{}, err
 	}
 	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: s.indexless()}
-	switch {
-	case !s.syncs(ix):
+	if !s.syncs(ix) {
 		imported.Skipped = true
 		return imported, nil
-	case fresh && s.engine != nil:
+	}
+	if fresh && s.engine != nil {
 		if err := s.engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}

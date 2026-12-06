@@ -396,10 +396,10 @@ func pointerOf(segments []string) jsontext.Pointer {
 func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
 	counts := map[jsontext.Pointer]int{}
 	for key := range files {
-		last := key.LastToken()
-		parent := key.Parent()
-		if i, err := strconv.Atoi(last); parent != "" && err == nil && strconv.Itoa(i) == last {
-			counts[parent]++
+		if parent := key.Parent(); parent != "" {
+			if _, ok := parseIndex(key.LastToken()); ok {
+				counts[parent]++
+			}
 		}
 	}
 	lists := slices.SortedFunc(maps.Keys(counts), func(a, b jsontext.Pointer) int {

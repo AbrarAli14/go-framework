@@ -27,16 +27,13 @@ func (*vendorPublishCommand) Arguments() []Argument {
 	}
 }
 
-func (v *vendorPublishCommand) Run(_ context.Context, c *console.Console) error {
-	return v.app.publishViews(c, c.Args[0], c.Args[1:])
-}
-
-// publishViews copies a namespace's views, or the ones named, into
+// Run copies a namespace's views, or the ones named, into
 // resources/views/vendor/<namespace>, leaving files that are already there.
-func (a *App) publishViews(c *console.Console, namespace string, only []string) error {
-	files, ok := a.viewNamespaces[namespace]
+func (v *vendorPublishCommand) Run(_ context.Context, c *console.Console) error {
+	namespace, only := c.Args[0], c.Args[1:]
+	files, ok := v.app.viewNamespaces[namespace]
 	if !ok {
-		names := slices.Sorted(maps.Keys(a.viewNamespaces))
+		names := slices.Sorted(maps.Keys(v.app.viewNamespaces))
 		for i, name := range names {
 			names[i] = "`" + name + "`"
 		}
@@ -79,7 +76,7 @@ func (a *App) publishViews(c *console.Console, namespace string, only []string) 
 		if err != nil {
 			return err
 		}
-		full := filepath.Join(a.Config().App.BasePath, target)
+		full := filepath.Join(v.app.Config().App.BasePath, target)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}

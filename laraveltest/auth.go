@@ -102,7 +102,6 @@ func (c *Client) WithContext(change func(ctx context.Context) context.Context) *
 	return &clone
 }
 
-// with returns a copy of c that sends its requests with client.
 func (c *Client) with(client *webtest.Client) *Client {
 	clone := *c
 	clone.Client = client

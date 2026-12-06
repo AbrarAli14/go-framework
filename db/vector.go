@@ -75,7 +75,7 @@ func (v *Vector) Scan(src any) error {
 // to least similar. Cosine similarity is 1 minus cosine distance, so 1 means
 // identical direction:
 //
-//	err := db.Table("documents").WhereVectorSimilarTo("embedding", embedding, 0.4).Limit(10).Get(ctx, &documents)
+//	documents, err := db.Table("documents").WhereVectorSimilarTo("embedding", embedding, 0.4).Limit(10).Get[Document](ctx)
 //
 // WhereVectorSimilarTo runs on PostgreSQL with pgvector and on MariaDB 11.7 or
 // later, and returns an error on other dialects. The embedding must have the

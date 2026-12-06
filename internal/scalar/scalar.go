@@ -10,14 +10,13 @@ import (
 	"strings"
 )
 
-// maxExponent limits exponents and decimal shifts in [ParseRat] so compact or
-// huge inputs such as "1e1000000000" or millions of fractional digits cannot
-// allocate gigabytes of memory. The bound matches numeric.Parse and covers the
-// full float64 range ([-324, 308]).
+// [ParseRat] bounds exponents, decimal shifts, and significant digits so
+// compact or huge inputs such as "1e1000000000" or millions of fractional
+// digits cannot allocate gigabytes of memory. The exponent bound matches
+// numeric.Parse and covers the full float64 range ([-324, 308]).
 const (
 	maxExponent = 1000
-	// maxDigits limits the total significant digits accepted by [ParseRat].
-	maxDigits = 1000
+	maxDigits   = 1000
 )
 
 var ten = big.NewInt(10)
@@ -79,7 +78,7 @@ func ParseBool(value any) (bool, bool) {
 // floats ("0x1p10"), as well as NaN and Infinity.
 func ParseFloat(s string) (float64, bool) {
 	trimmed := strings.TrimSpace(s)
-	if !validDecimalSyntax(trimmed) {
+	if _, _, _, _, ok := splitDecimal(trimmed); !ok {
 		return 0, false
 	}
 	n, err := strconv.ParseFloat(trimmed, 64)
@@ -91,33 +90,18 @@ func ParseFloat(s string) (float64, bool) {
 // with exponent bounded to [-1000, 1000]. Fractions ("1/2"), underscores, and
 // hexadecimal literals are rejected.
 func ParseRat(s string) (*big.Rat, bool) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
+	sign, whole, frac, expStr, ok := splitDecimal(strings.TrimSpace(s))
+	if !ok {
 		return nil, false
 	}
 
-	body := trimmed
 	exp := 0
-	if i := strings.IndexAny(body, "eE"); i >= 0 {
-		expStr := body[i+1:]
-		if !validSignedDigits(expStr) {
-			return nil, false
-		}
+	if expStr != "" {
 		e, err := strconv.Atoi(expStr)
 		if err != nil || e > maxExponent || e < -maxExponent {
 			return nil, false
 		}
-		body, exp = body[:i], e
-	}
-
-	sign := ""
-	if body != "" && (body[0] == '+' || body[0] == '-') {
-		sign, body = body[:1], body[1:]
-	}
-
-	whole, frac, _ := strings.Cut(body, ".")
-	if len(whole)+len(frac) == 0 || !allASCII(whole) || !allASCII(frac) {
-		return nil, false
+		exp = e
 	}
 
 	whole = strings.TrimLeft(whole, "0")
@@ -136,9 +120,6 @@ func ParseRat(s string) (*big.Rat, bool) {
 		sig = strings.TrimLeft(frac, "0")
 		shift = exp - len(frac)
 	default:
-		if len(whole)+len(frac) > maxDigits {
-			return nil, false
-		}
 		sig = whole + frac
 		shift = exp - len(frac)
 	}
@@ -192,11 +173,7 @@ func ParseInt(value any, numberText string) (int64, bool) {
 		}
 		return 0, false
 	case float32:
-		f := float64(v)
-		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < math.MinInt64 || f >= math.MaxInt64 {
-			return 0, false
-		}
-		return int64(f), true
+		return ParseInt(float64(v), "")
 	case float64:
 		if numberText != "" {
 			rat, ok := ParseRat(numberText)
@@ -232,42 +209,17 @@ func ParseUint(value any, numberText string) (val uint64, negative, ok bool) {
 	case uint64:
 		return v, false, true
 	case int:
-		if v < 0 {
-			return 0, true, false
-		}
-		return uint64(v), false, true
+		return signedToUint(v)
 	case int8:
-		if v < 0 {
-			return 0, true, false
-		}
-		return uint64(v), false, true
+		return signedToUint(v)
 	case int16:
-		if v < 0 {
-			return 0, true, false
-		}
-		return uint64(v), false, true
+		return signedToUint(v)
 	case int32:
-		if v < 0 {
-			return 0, true, false
-		}
-		return uint64(v), false, true
+		return signedToUint(v)
 	case int64:
-		if v < 0 {
-			return 0, true, false
-		}
-		return uint64(v), false, true
+		return signedToUint(v)
 	case float32:
-		f := float64(v)
-		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
-			return 0, false, false
-		}
-		if f < 0 {
-			return 0, true, false
-		}
-		if f >= float64(uint64(1)<<63)*2 {
-			return 0, false, false
-		}
-		return uint64(f), false, true
+		return ParseUint(float64(v), "")
 	case float64:
 		if numberText != "" {
 			rat, parsed := ParseRat(numberText)
@@ -299,7 +251,7 @@ func ParseUint(value any, numberText string) (val uint64, negative, ok bool) {
 		}
 		if trimmed[0] == '-' {
 			rest := trimmed[1:]
-			if len(rest) == 0 || !allASCII(rest) {
+			if len(rest) == 0 || !allDigits(rest) {
 				return 0, false, false
 			}
 			if strings.TrimLeft(rest, "0") == "" {
@@ -320,23 +272,35 @@ func ParseUint(value any, numberText string) (val uint64, negative, ok bool) {
 	return 0, false, false
 }
 
-func validDecimalSyntax(s string) bool {
+func signedToUint[T int | int8 | int16 | int32 | int64](v T) (val uint64, negative, ok bool) {
+	if v < 0 {
+		return 0, true, false
+	}
+
+	return uint64(v), false, true
+}
+
+func splitDecimal(s string) (sign, whole, frac, exp string, ok bool) {
 	if s == "" {
-		return false
+		return "", "", "", "", false
 	}
 	body := s
 	if i := strings.IndexAny(body, "eE"); i >= 0 {
-		if !validSignedDigits(body[i+1:]) {
-			return false
+		exp = body[i+1:]
+		if !validSignedDigits(exp) {
+			return "", "", "", "", false
 		}
 		body = body[:i]
 	}
 	if body != "" && (body[0] == '+' || body[0] == '-') {
-		body = body[1:]
+		sign, body = body[:1], body[1:]
 	}
-	whole, frac, _ := strings.Cut(body, ".")
+	whole, frac, _ = strings.Cut(body, ".")
+	if len(whole)+len(frac) == 0 || !allDigits(whole) || !allDigits(frac) {
+		return "", "", "", "", false
+	}
 
-	return len(whole)+len(frac) > 0 && allASCII(whole) && allASCII(frac)
+	return sign, whole, frac, exp, true
 }
 
 func validSignedDigits(s string) bool {
@@ -344,10 +308,10 @@ func validSignedDigits(s string) bool {
 		s = s[1:]
 	}
 
-	return len(s) > 0 && allASCII(s)
+	return len(s) > 0 && allDigits(s)
 }
 
-func allASCII(s string) bool {
+func allDigits(s string) bool {
 	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return false

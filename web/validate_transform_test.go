@@ -336,18 +336,7 @@ func TestInvalidTransformTagsAndNonStringFieldTypesPanic(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var panicked any
-			c := client(t, web.Handler(func(r *web.Request) *web.Response {
-				defer func() { panicked = recover() }()
-				tc.call(r)
-				return web.NoContent()
-			}))
-			c.PostJSON("/", map[string]any{})
-
-			msg, ok := panicked.(string)
-			if !ok || !strings.Contains(msg, tc.want) {
-				t.Fatalf("panic = %v, want string containing %q", panicked, tc.want)
-			}
+			assertPanics(t, tc.want, tc.call)
 		})
 	}
 }
@@ -363,12 +352,7 @@ func (f *eachConfirmedTransformForm) Rules() validation.Rules {
 }
 
 func TestTransformConfirmationScalesLinearlyUnderWildcardAndMismatchedPayloads(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[eachConfirmedTransformForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[eachConfirmedTransformForm](t)
 
 	tags := make(map[string]string, 901)
 	for i := range 900 {
@@ -382,12 +366,7 @@ func TestTransformConfirmationScalesLinearlyUnderWildcardAndMismatchedPayloads(t
 		t.Fatalf("wildcard confirmation took %v, want linear-time validation", elapsed)
 	}
 
-	emailClient := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[dynamicTransformForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	emailClient := validateClient[dynamicTransformForm](t)
 
 	emailClient.PostJSON("/", map[string]any{
 		"email":              "Taylor@Example.COM",

@@ -65,27 +65,12 @@ import (
 // writes to its own variables, and Run returns only after every function has
 // returned, so the caller can read those results safely once Run completes.
 func Run(ctx context.Context, fns ...func(ctx context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	var (
-		wg    sync.WaitGroup
-		once  sync.Once
-		first error
-	)
+	g := NewGroup(ctx)
 	for _, fn := range fns {
-		wg.Go(func() {
-			if _, err := result(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) }); err != nil {
-				once.Do(func() {
-					first = err
-					cancel(err)
-				})
-			}
-		})
+		g.Go(fn)
 	}
-	wg.Wait()
 
-	return first
+	return g.Wait()
 }
 
 // Both executes fnA and fnB concurrently and returns both values once both

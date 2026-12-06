@@ -20,7 +20,6 @@ func ASCII(s string) string {
 	return b.String()
 }
 
-// transliterations are the ASCII forms of the characters ASCII knows.
 var transliterations = map[rune]string{
 	'\u00a0': " ", '¡': "!", '¢': "c", '£': "GBP", '¥': "JPY", '©': "(c)", 'ª': "a", '«': "<<", '®': "(r)",
 	'°': "deg", '·': ".", 'º': "o", '»': ">>", '¼': "1/4", '½': "1/2", '¾': "3/4", '¿': "?", 'À': "A", 'Á': "A",

@@ -48,8 +48,8 @@ func render(t *testing.T, message mail.Message) *mail.Email {
 
 func TestSendPostsARawMessageToSES(t *testing.T) {
 	var path, authorization string
+	var fields map[string]any
 	var body struct {
-		FromEmailAddress     string
 		Destination          map[string][]string
 		Content              struct{ Raw struct{ Data []byte } }
 		EmailTags            []map[string]string
@@ -64,6 +64,9 @@ func TestSendPostsARawMessageToSES(t *testing.T) {
 		if err := json.Unmarshal(data, &body); err != nil {
 			t.Error(err)
 		}
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Error(err)
+		}
 		_, _ = io.WriteString(w, `{"MessageId":"ses-1"}`)
 	}))
 	defer srv.Close()
@@ -72,6 +75,7 @@ func TestSendPostsARawMessageToSES(t *testing.T) {
 	transport := ses.New(config.SES{Region: "eu-west-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, ConfigurationSet: "transactional", Endpoint: srv.URL})
 
 	err := transport.Send(appContext(t), render(t, mail.Message{
+		From:    mail.Address{Name: "Café Zoë", Email: "hello@example.com"},
 		Subject: "Receipt",
 		Text:    "Thanks",
 		BCC:     []mail.Address{{Email: "audit@acme.test"}},
@@ -87,10 +91,10 @@ func TestSendPostsARawMessageToSES(t *testing.T) {
 	if diff := cmp.Diff(map[string][]string{"ToAddresses": {"taylor@laravel.com"}, "BccAddresses": {"audit@acme.test"}}, body.Destination); diff != "" {
 		t.Errorf("destination (-want +got):\n%s", diff)
 	}
-	if body.FromEmailAddress != "hello@example.com" || body.ConfigurationSetName != "transactional" || body.EmailTags[0]["Name"] != "category" {
-		t.Errorf("body %+v", body)
+	if _, ok := fields["FromEmailAddress"]; ok || body.ConfigurationSetName != "transactional" || body.EmailTags[0]["Name"] != "category" {
+		t.Errorf("body %v", fields)
 	}
-	if raw := string(body.Content.Raw.Data); !strings.Contains(raw, "Subject: Receipt\r\n") || strings.Contains(raw, "audit@acme.test") {
+	if raw := string(body.Content.Raw.Data); !strings.Contains(raw, "From: =?utf-8?q?Caf=C3=A9_Zo=C3=AB?= <hello@example.com>\r\n") || !strings.Contains(raw, "Subject: Receipt\r\n") || strings.Contains(raw, "audit@acme.test") {
 		t.Errorf("raw message:\n%s", raw)
 	}
 }

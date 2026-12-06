@@ -126,7 +126,6 @@ func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error)
 	q := db.Table(f.table).On(f.conn)
 	if !before.IsZero() {
 		q = q.Where("failed_at", "<", before)
-
 	}
 
 	return q.Delete(ctx)

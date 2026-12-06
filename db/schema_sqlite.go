@@ -233,11 +233,7 @@ func (s *SchemaBuilder) loadSQLiteTable(ctx context.Context, name string) (*sqli
 func (t *sqliteTable) apply(b *Blueprint, command *schemaCommand) error {
 	switch command.kind {
 	case addColumn, changeColumn:
-		definition, err := b.columnSQL(command.column)
-		if err != nil {
-			return err
-		}
-		item := sqliteItem{sql: definition, column: command.column.name}
+		item := sqliteItem{sql: b.columnSQL(command.column), column: command.column.name}
 		if command.kind == addColumn {
 			// Table constraints come after every column.
 			at := slices.IndexFunc(t.items, func(item sqliteItem) bool { return item.column == "" })
@@ -279,7 +275,10 @@ func (t *sqliteTable) apply(b *Blueprint, command *schemaCommand) error {
 	case addCheck:
 		t.items = append(t.items, sqliteItem{sql: b.checkSQL(command)})
 	case dropForeign, dropCheck:
-		kind := map[commandKind]string{dropForeign: "foreign key", dropCheck: "check"}[command.kind]
+		kind := "check"
+		if command.kind == dropForeign {
+			kind = "foreign key"
+		}
 		at := slices.IndexFunc(t.items, func(item sqliteItem) bool {
 			return item.constraint.kind == kind && strings.EqualFold(item.constraint.name, command.name)
 		})
@@ -475,7 +474,13 @@ func leadingIdentifier(sql string) (string, string) {
 		return "", ""
 	}
 
-	closing := map[byte]byte{'"': '"', '`': '`', '[': ']'}[sql[0]]
+	var closing byte
+	switch sql[0] {
+	case '"', '`':
+		closing = sql[0]
+	case '[':
+		closing = ']'
+	}
 	if closing == 0 {
 		end := strings.IndexAny(sql, " \t\n(")
 		if end < 0 {

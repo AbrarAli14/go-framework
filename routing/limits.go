@@ -34,7 +34,7 @@ func (rt *Router) Limits(limits web.Limits) *Router {
 // disable the timeout.
 func (rt *Router) Timeout(timeout time.Duration) *Router {
 	scoped := rt.derive()
-	scoped.scope.timeout = atLeast(timeout)
+	scoped.scope.timeout = normalizeTimeout(timeout)
 
 	return scoped
 }
@@ -54,12 +54,12 @@ func (route *Route) Limits(limits web.Limits) *Route {
 // When the timeout fires, Laravel cancels the request context. Pass r to
 // blocking calls so your handler stops promptly on cancellation.
 func (route *Route) Timeout(timeout time.Duration) *Route {
-	route.timeout = atLeast(timeout)
+	route.timeout = normalizeTimeout(timeout)
 
 	return route
 }
 
-func atLeast(timeout time.Duration) time.Duration {
+func normalizeTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		return noTimeout
 	}

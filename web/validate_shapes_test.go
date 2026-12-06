@@ -247,7 +247,6 @@ func TestValidateChecksEveryItemItBinds(t *testing.T) {
 				"ptrs":  []any{20},
 				"pairs": []any{map[string]any{"a": 0}},
 			}, status: http.StatusUnprocessableEntity, invalid: []string{"codes.1", "codes.2", "ptrs.1", "ptrs.2", "pairs.0"}},
-			// Full valid arrays pass.
 			{body: map[string]any{
 				"codes": []any{10, 20, 30},
 				"ptrs":  []any{1, 2, 3},
@@ -262,7 +261,6 @@ func TestValidateChecksEveryItemItBinds(t *testing.T) {
 		// Submitting only 1 item into [3]*int leaves 2 unsubmitted nil slots, which must fail rule.In.
 		assertRequests(t, c, []requestCase{
 			{body: map[string]any{"codes": []any{1}}, status: http.StatusUnprocessableEntity, invalid: []string{"codes"}},
-			// Submitting all 3 valid items passes.
 			{body: map[string]any{"codes": []any{1, 2, 1}}, status: http.StatusNoContent},
 		})
 	})

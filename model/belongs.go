@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	"go.laravel.com/db"
 )
@@ -45,7 +46,7 @@ func (s *schema) belongsTo(relation string, parent any, method string) func(*db.
 		}
 		related := schemaFor(t)
 		k := r.keys(s, related)
-		owner, ok := keyValue(related.keyField(k.remote[len(related.table)+1:], r).Value(v.Elem()))
+		owner, ok := keyValue(related.keyField(strings.TrimPrefix(k.remote, related.table+"."), r).Value(v.Elem()))
 		if !ok {
 			return func(q *db.Query) *db.Query { return q.WhereRaw("1 = 0") }
 		}

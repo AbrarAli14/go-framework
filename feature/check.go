@@ -10,19 +10,18 @@ import (
 	"reflect"
 )
 
-// inactive is how the store keeps an inactive value, as Laravel's other
-// implementations do.
+// inactive is how the store encodes an inactive value.
 var inactive = []byte("false")
 
 // value returns the feature's value for the scope. In order: a fake, the
 // guest rule, the before hook, what f already read, the store, and finally
 // the feature's function, whose value is stored.
 func (flag *Flag[S, V]) value(ctx context.Context, f *Features, scope S) (V, error) {
-	if value, _, decided := flag.lookup(ctx, f, scope); decided {
+	value, key, decided := flag.lookup(ctx, f, scope)
+	if decided {
 		return value, nil
 	}
 
-	key := keyOf(scope)
 	stored, err := f.shared.store.Get(ctx, []string{flag.name}, []string{key})
 	if err != nil {
 		var zero V
@@ -107,7 +106,6 @@ func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key st
 	return f.memo.publish(flag.name, key, value), nil
 }
 
-// write stores the value for the scope.
 func (flag *Flag[S, V]) write(ctx context.Context, f *Features, scope S, value V) error {
 	if err := flag.changeable(scope); err != nil {
 		return err
@@ -125,7 +123,6 @@ func (flag *Flag[S, V]) write(ctx context.Context, f *Features, scope S, value V
 	return nil
 }
 
-// forget deletes the scope's stored value.
 func (flag *Flag[S, V]) forget(ctx context.Context, f *Features, scope S) error {
 	if err := flag.changeable(scope); err != nil {
 		return err
@@ -238,7 +235,7 @@ func encode[V any](name string, value V) ([]byte, error) {
 
 // decode returns the stored value, and reports false when it doesn't fit
 // the type, so the feature is decided again. A bool feature is active for
-// any stored value but false, as in Laravel's other implementations.
+// any stored value other than false.
 func decode[V any](stored []byte) (V, bool) {
 	var value V
 	if bytes.Equal(stored, inactive) {
