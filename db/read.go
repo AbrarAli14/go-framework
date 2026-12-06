@@ -762,16 +762,28 @@ func (q *Query) only(column string) *Query {
 // Exists reports whether at least one row matches the query.
 func (q *Query) Exists(ctx context.Context) (bool, error) {
 	conn := q.conn(ctx)
+	c := q.clone()
+	if c.err != nil {
+		return false, c.err
+	}
+	c.keys = nil
+
 	var sql string
 	var args []any
 	var err error
-	if len(q.unions) > 0 {
-		sql, args, err = q.compileSelect(conn)
-		sql = "select 1 from (" + sql + ") as laravel_union limit 1"
+	if q.existsNeedsSubquery() {
+		if err = c.expandWildcards(ctx, conn); err != nil {
+			return false, err
+		}
+		c.columns = unique(c.columns)
+		sql, args, err = c.compileSelect(conn)
+		sql = "select 1 from (" + sql + ") as laravel_exists limit 1"
 	} else {
-		c := q.clone()
-		c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
-		sql, args, err = c.Limit(1).compileSelect(conn)
+		c.columns, c.orders = []selected{unnamed(fixed("1"))}, nil
+		if !c.hasLimit || c.limit > 1 {
+			c = c.Limit(1)
+		}
+		sql, args, err = c.compileSelect(conn)
 	}
 	if err != nil {
 		return false, err
@@ -785,6 +797,15 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 	exists := rows.Next()
 
 	return exists, rows.Err()
+}
+
+// existsNeedsSubquery reports whether replacing the query's columns with 1,
+// clearing its order, or clamping its limit to 1 would alter existence.
+func (q *Query) existsNeedsSubquery() bool {
+	return len(q.unions) > 0 ||
+		(q.distinct && (q.offset > 0 || q.limitPer != "")) ||
+		(len(q.havings) > 0 && len(q.columns) > 0) ||
+		(q.limitPer != "" && (q.hasLimit || q.offset > 0))
 }
 
 // Count returns the number of matching rows. When the query uses

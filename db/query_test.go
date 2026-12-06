@@ -1629,3 +1629,54 @@ func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
 		}
 	})
 }
+
+func TestExistsMatchesQueryResults(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+		joined := posts.Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id")
+
+		type existsCase struct {
+			name  string
+			query *db.Query
+			want  bool
+		}
+		cases := []existsCase{
+			{"distinct with remaining rows after offset", posts.Distinct().Offset(1), true},
+			{"distinct past every row", posts.Distinct().Offset(3), false},
+			{"distinct selected column with remaining rows after offset", posts.Select("title").Distinct().Offset(1), true},
+			{"distinct selected column collapsed past offset", posts.Select("user_id").Distinct().Offset(1), false},
+			{"distinct join with offset", joined.Distinct().Offset(1), true},
+			{"distinct join selecting shared column names with offset", joined.Select("dbtest_posts.id", "dbtest_users.id").Distinct().Offset(1), true},
+			{"distinct join collapsed past offset", joined.Select("dbtest_users.id").Distinct().Offset(1), false},
+			{"limit zero", posts.Limit(0), false},
+			{"filtered limit zero", posts.Where("votes", ">", 0).Limit(0), false},
+			{"limit zero with offset", posts.Where("votes", ">", 0).Limit(0).Offset(1), false},
+			{"union limit zero", posts.Where("votes", "<", 20).Union(posts.Where("votes", ">", 400)).Limit(0), false},
+			{"limit within rows after offset", posts.Limit(5).Offset(2), true},
+			{"limit past all rows after offset", posts.Limit(5).Offset(3), false},
+			{"having without select matching", posts.GroupBy("user_id").Having("sum(votes)", ">", 100), true},
+			{"having without select empty", posts.GroupBy("user_id").Having("sum(votes)", ">", 1000), false},
+			{"having with select matching", posts.Select("user_id", "sum(votes) as total").GroupBy("user_id").Having("sum(votes)", ">", 100), true},
+			{"distinct limitPer with offset matching", posts.Select("title").Distinct().OrderByDesc("votes").Offset(1).Limit(1).LimitPer("user_id"), true},
+			{"limitPer past partition rows", posts.OrderByDesc("votes").Offset(3).Limit(1).LimitPer("user_id"), false},
+		}
+		if conn.Dialect() != db.Postgres {
+			cases = append(cases,
+				existsCase{"having referencing select alias matching", posts.Select("user_id", "sum(votes) as total").GroupBy("user_id").HavingRaw("total > ?", 100), true},
+				existsCase{"having referencing select alias empty", posts.Select("user_id", "sum(votes) as total").GroupBy("user_id").HavingRaw("total > ?", 1000), false},
+			)
+		}
+
+		for _, tc := range cases {
+			got, err := tc.query.Exists(ctx)
+			if err != nil || got != tc.want {
+				t.Errorf("%s: Exists = (%t, %v), want (%t, nil)", tc.name, got, err, tc.want)
+			}
+		}
+
+		if _, err := posts.Where("votes", "drop table", 1).Limit(0).Exists(ctx); err == nil {
+			t.Error("invalid Limit(0) query Exists returned nil error, want error")
+		}
+	})
+}
