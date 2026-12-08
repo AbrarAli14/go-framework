@@ -236,30 +236,26 @@ func TestAssociateCopiesAKeyThatIsADriverValuer(t *testing.T) {
 
 type TeamCode string
 
-type CoercedTeam struct {
+type CodedTeam struct {
 	ID   int
 	Code TeamCode
 }
 
-type CoercedMember struct {
+type TeamMember struct {
 	ID       int64
 	TeamID   *int64
-	Team     *CoercedTeam `model:"belongs_to"`
+	Team     *CodedTeam `model:"belongs_to"`
 	TeamCode *string
-	ByCode   *CoercedTeam `model:"belongs_to,foreign_key=team_code,owner_key=code"`
+	ByCode   *CodedTeam `model:"belongs_to,foreign_key=team_code,owner_key=code"`
 }
 
-func TestAssociateCoercesKeysIntoNullablePointerFields(t *testing.T) {
-	team := CoercedTeam{ID: 7, Code: "core"}
-	var member CoercedMember
+func TestAssociateConvertsKeysIntoNullableFields(t *testing.T) {
+	team := CodedTeam{ID: 7, Code: "core"}
+	var member TeamMember
 
 	model.Associate(&member, "team", &team)
-	if member.TeamID == nil || *member.TeamID != 7 {
-		t.Errorf("TeamID = %v, want *7", member.TeamID)
-	}
-
 	model.Associate(&member, "by_code", &team)
-	if member.TeamCode == nil || *member.TeamCode != "core" {
-		t.Errorf("TeamCode = %v, want *\"core\"", member.TeamCode)
+	if member.TeamID == nil || *member.TeamID != 7 || member.TeamCode == nil || *member.TeamCode != "core" {
+		t.Errorf("the member is %+v, want team_id 7 and team_code core", member)
 	}
 }

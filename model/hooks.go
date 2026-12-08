@@ -105,9 +105,10 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 	return changed, nil
 }
 
-// assign sets the field to value: a value of its type, a pointer to one, a
-// value its pointer type points to, or a number or a string that converts to
-// it. Nil leaves the field at its zero value.
+// assign sets the field to value: a value of its type or of the type its
+// pointer type points to, a number or a string that converts to it, or a
+// pointer to one of these. Nil, or a nil pointer, leaves the field at its
+// zero value.
 func assign(field reflect.Value, value any) error {
 	if value == nil {
 		return nil
@@ -115,34 +116,20 @@ func assign(field reflect.Value, value any) error {
 	v := reflect.ValueOf(value)
 	t := field.Type()
 
-	if v.Type().AssignableTo(t) {
-		field.Set(v)
-		return nil
-	}
-	if v.Kind() == reflect.Pointer && v.Type().Elem().Kind() != reflect.Interface {
-		if v.IsNil() {
-			if t.Kind() == reflect.Pointer && assign(reflect.New(t.Elem()).Elem(), reflect.Zero(v.Type().Elem()).Interface()) == nil {
-				field.SetZero()
-				return nil
-			}
-			return fmt.Errorf("a %s isn't a %s", v.Type(), t)
-		}
-		if err := assign(field, v.Elem().Interface()); err != nil {
-			return fmt.Errorf("a %s isn't a %s", v.Type(), t)
-		}
-		return nil
-	}
-
 	switch {
-	case t.Kind() == reflect.Pointer && v.Type().AssignableTo(t.Elem()):
-		p := reflect.New(t.Elem())
-		p.Elem().Set(v)
-		field.Set(p)
-	case convertible(v.Type(), t):
+	case v.Type().AssignableTo(t):
+		field.Set(v)
+	case v.Kind() == reflect.Pointer:
+		if !v.IsNil() {
+			return assign(field, v.Elem().Interface())
+		}
+	case (isNumber(v.Kind()) && isNumber(t.Kind())) || (v.Kind() == reflect.String && t.Kind() == reflect.String):
 		field.Set(v.Convert(t))
-	case t.Kind() == reflect.Pointer && convertible(v.Type(), t.Elem()):
+	case t.Kind() == reflect.Pointer:
 		p := reflect.New(t.Elem())
-		p.Elem().Set(v.Convert(t.Elem()))
+		if err := assign(p.Elem(), value); err != nil {
+			return err
+		}
 		field.Set(p)
 	default:
 		if encrypted, err := fillEncrypted(field, value); encrypted {
@@ -152,10 +139,6 @@ func assign(field reflect.Value, value any) error {
 	}
 
 	return nil
-}
-
-func convertible(from, to reflect.Type) bool {
-	return (isNumber(from.Kind()) && isNumber(to.Kind())) || (from.Kind() == reflect.String && to.Kind() == reflect.String)
 }
 
 func isNumber(kind reflect.Kind) bool {

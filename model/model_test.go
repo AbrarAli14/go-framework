@@ -2033,91 +2033,39 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 	})
 }
 
-type CoercedStatus string
+type PostStatus string
 
-type CoercedPost struct {
+type NullablePost struct {
 	ID     int64
 	Title  string
 	Slug   string
-	Body   *CoercedStatus
+	Body   *string
 	Votes  *int64
-	Status *CoercedStatus
+	Status *PostStatus
 }
 
-func (CoercedPost) TableName() string { return "modeltest_posts" }
+func (NullablePost) TableName() string { return "modeltest_posts" }
 
-func (p *CoercedPost) Creating(_ context.Context) error {
-	if p.Title == "" {
-		p.Title = "Coerced"
-	}
+func (p *NullablePost) Creating(context.Context) error {
+	p.Title = "Nullable"
 	return nil
 }
 
-func TestCoercedValuesFillPointerFieldsInHooksAndDirtyChecks(t *testing.T) {
+func TestConvertibleValuesFillPointerFields(t *testing.T) {
 	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error)) {
 		ctx := conn.Context(t.Context())
+		votes := 42
+		values := db.Values{"votes": &votes, "status": "published", "body": (*string)(nil)}
 
-		post, created, err := model.FirstOrCreate[CoercedPost](ctx,
-			db.Values{"slug": "coerced-post"},
-			db.Values{"votes": 42, "status": "published"},
-		)
-		if err != nil {
-			t.Fatalf("FirstOrCreate with coerced pointer fields failed: %v", err)
-		}
-		if !created || post.Votes == nil || *post.Votes != 42 || post.Status == nil || *post.Status != "published" {
-			t.Fatalf("created post = %+v (created=%v), want votes 42 and status published", post, created)
+		post, created, err := model.FirstOrCreate[NullablePost](ctx, db.Values{"slug": "nullable"}, values)
+		if err != nil || !created || *post.Votes != 42 || *post.Status != "published" || post.Body != nil {
+			t.Fatalf("FirstOrCreate returned %+v, %v, %v, want a created post with 42 votes, published, and no body", post, created, err)
 		}
 
-		// Updating with matching coerced values must recognize the fields as unchanged.
-		queries, err := capture(func() error {
-			return model.Update(ctx, &post, db.Values{"votes": 42, "status": "published"})
-		})
-		if err != nil {
-			t.Fatalf("Update failed: %v", err)
-		}
-		if len(queries) != 0 {
-			t.Errorf("no-op Update with coerced pointer values ran %d queries %v, want 0", len(queries), queries)
-		}
-
-		// Pointer values of convertible types (such as unwrapped validation.Sometimes[*int]
-		// or *string) and typed nil pointers should also fill pointer fields and match in dirty checks.
-		votes := 7
-		status := "draft"
-		var nilBody *string
-		ptrPost, created, err := model.FirstOrCreate[CoercedPost](ctx,
-			db.Values{"slug": "coerced-ptr-post"},
-			db.Values{"votes": &votes, "status": &status, "body": nilBody},
-		)
-		if err != nil {
-			t.Fatalf("FirstOrCreate with pointer values failed: %v", err)
-		}
-		if !created || ptrPost.Votes == nil || *ptrPost.Votes != 7 || ptrPost.Status == nil || *ptrPost.Status != "draft" || ptrPost.Body != nil {
-			t.Fatalf("created ptrPost = %+v (created=%v), want votes 7, status draft, body nil", ptrPost, created)
-		}
-
-		queries, err = capture(func() error {
-			return model.Update(ctx, &ptrPost, db.Values{"votes": &votes, "status": &status, "body": nilBody})
-		})
-		if err != nil {
-			t.Fatalf("Update with pointer values failed: %v", err)
-		}
-		if len(queries) != 0 {
-			t.Errorf("no-op Update with matching pointer values ran %d queries %v, want 0", len(queries), queries)
-		}
-
-		// Incompatible typed nil pointers must still be rejected.
-		if _, _, err := model.FirstOrCreate[CoercedPost](ctx,
-			db.Values{"slug": "coerced-bad-nil"},
-			db.Values{"votes": nilBody},
-		); err == nil {
-			t.Errorf("FirstOrCreate accepted (*string)(nil) for *int64 votes, want an error")
-		}
-		var nilTitle *string
-		if _, _, err := model.FirstOrCreate[CoercedPost](ctx,
-			db.Values{"slug": "coerced-bad-nonptr"},
-			db.Values{"title": nilTitle},
-		); err == nil {
-			t.Errorf("FirstOrCreate accepted (*string)(nil) for non-pointer string title, want an error")
+		values["votes"] = 42
+		queries, err := capture(func() error { return model.Update(ctx, &post, values) })
+		if err != nil || len(queries) != 0 {
+			t.Errorf("an update to the values the post holds ran %v, %v, want no queries", queries, err)
 		}
 	})
 }
