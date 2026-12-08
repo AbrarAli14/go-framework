@@ -85,7 +85,7 @@ func signUpRoutes() laravel.Routes {
 }
 
 func TestAnInvalidFormGoesBackWithItsErrorsAndInput(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{Routes: signUpRoutes()}).WithHeader("Referer", "http://localhost/sign-up")
+	client := laraveltest.New(t, laravel.Options{Routes: signUpRoutes()}).WithoutRedirects().From("/sign-up")
 
 	client.Post("/sign-up", url.Values{"name": {"Taylor"}, "email": {"taylor@"}, "password": {"short"}}).
 		AssertRedirect("/sign-up").

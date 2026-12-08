@@ -124,8 +124,9 @@ func RedirectRoute(name string, params ...any) *Response {
 }
 
 // Back returns a 302 Found redirect [*Response] to the visitor's previous
-// page: the request's Referer header, falling back to the session's previous
-// URL, and finally to the application root ("/").
+// page: the request's Referer header when it's a path or a URL on the
+// application's origin, falling back to the session's previous URL, and
+// finally to the application root ("/").
 func Back() *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
 		res.Header.Set("Location", r.previousURL())
@@ -135,7 +136,8 @@ func Back() *Response {
 }
 
 func (r *Request) previousURL() string {
-	if referer := r.Header.Get("Referer"); referer != "" {
+	root := r.Root() + "/"
+	if referer := r.Header.Get("Referer"); strings.HasPrefix(referer, root) || isLocalPath(referer) {
 		return referer
 	}
 	if r.HasSession() {
@@ -144,7 +146,15 @@ func (r *Request) previousURL() string {
 		}
 	}
 
-	return r.Root() + "/"
+	return root
+}
+
+// isLocalPath reports whether browsers read path as a path on this host. They
+// read "//evil.example" and "/\evil.example" as another host, and drop tabs
+// and newlines first, so "/\t/evil.example" is one too.
+func isLocalPath(path string) bool {
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.HasPrefix(path, `/\`) &&
+		!strings.ContainsAny(path, "\t\r\n")
 }
 
 // Then registers a finalization hook that runs when the response meets its

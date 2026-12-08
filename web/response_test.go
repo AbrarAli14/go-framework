@@ -490,3 +490,49 @@ func TestStreamsSkipProducerOnHeadAndNoBodyStatuses(t *testing.T) {
 		t.Error("streaming producer ran for HEAD or 304 response")
 	}
 }
+
+func TestBackOnlyFollowsReferersOnTheApplicationsOrigin(t *testing.T) {
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		if previous := r.Header.Get("X-Test-Previous"); previous != "" {
+			s := session.New("", nil)
+			s.SetPreviousURL(previous)
+			r.SetSession(s)
+		}
+
+		return web.Back()
+	})
+	proxies, err := web.ParseProxies("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Proxies = proxies
+	c := webtest.New(t, k).WithoutRedirects()
+
+	for _, referer := range []string{"/", "/posts?page=2#top", "http://example.com/posts?page=2#top"} {
+		c.WithHeader("Referer", referer).Get("/theme/dark").AssertHeader("Location", referer)
+	}
+
+	for _, referer := range []string{
+		"http://evil.example/phish",
+		"http://example.com.evil.example/phish",
+		"http://example.com@evil.example/phish",
+		`http://example.com\@evil.example/phish`,
+		"https://example.com/posts",
+		"http://example.com:8080/posts",
+		"//evil.example/phish",
+		`/\evil.example/phish`,
+		"/\t/evil.example/phish",
+		"posts/edit",
+		"javascript:alert(1)",
+	} {
+		c.WithHeader("Referer", referer).Get("/theme/dark").AssertHeader("Location", "http://example.com/")
+		c.WithHeader("Referer", referer).WithHeader("X-Test-Previous", "http://example.com/dashboard").Get("/theme/dark").
+			AssertHeader("Location", "http://example.com/dashboard")
+	}
+
+	proxied := c.WithIP("127.0.0.1").WithHeader("X-Forwarded-Proto", "https").WithHeader("X-Forwarded-Host", "app.example.com")
+	proxied.WithHeader("Referer", "https://app.example.com/settings").Get("/theme/dark").
+		AssertHeader("Location", "https://app.example.com/settings")
+	proxied.WithHeader("Referer", "http://example.com/settings").Get("/theme/dark").
+		AssertHeader("Location", "https://app.example.com/")
+}

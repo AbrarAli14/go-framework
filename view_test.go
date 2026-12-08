@@ -230,7 +230,7 @@ func TestViewsLinkToTheOtherPages(t *testing.T) {
 }
 
 func TestAFormShowsItsErrorsAndOldInput(t *testing.T) {
-	client := laraveltest.New(t, viewApp(false)).WithHeader("Referer", "http://localhost/posts/create")
+	client := laraveltest.New(t, viewApp(false)).WithoutRedirects().From("/posts/create")
 
 	client.Post("/posts", url.Values{"title": {"<b>"}}).AssertRedirect("/posts/create")
 
@@ -247,7 +247,7 @@ func TestAFormShowsItsErrorsAndOldInput(t *testing.T) {
 }
 
 func TestAFormMayShowItsErrorsInPlace(t *testing.T) {
-	client := laraveltest.New(t, viewApp(false)).WithHeader("Referer", "http://localhost/posts/create")
+	client := laraveltest.New(t, viewApp(false)).WithoutRedirects().From("/posts/create")
 
 	// The session flashes one error, and the response gives the view another.
 	client.Post("/posts", url.Values{"title": {"<b>"}}).AssertRedirect("/posts/create")
@@ -263,7 +263,7 @@ func TestAFormMayShowItsErrorsInPlace(t *testing.T) {
 }
 
 func TestErrorsListInTheOrderTheFormDeclaresItsFields(t *testing.T) {
-	client := laraveltest.New(t, viewApp(false)).WithHeader("Referer", "http://localhost/books/create")
+	client := laraveltest.New(t, viewApp(false)).WithoutRedirects().From("/books/create")
 
 	client.Post("/books", nil).AssertRedirect("/books/create")
 
@@ -457,7 +457,7 @@ func TestPagesReloadWhenTheApplicationOrAViewChanges(t *testing.T) {
 }
 
 func TestAFormShowsAModelsValuesUntilItsSubmitted(t *testing.T) {
-	client := laraveltest.New(t, viewApp(false)).WithHeader("Referer", "http://localhost/books/edit")
+	client := laraveltest.New(t, viewApp(false)).WithoutRedirects().From("/books/edit")
 
 	client.Get("/books/edit").AssertOK().
 		AssertSee(`<input name="pages" value="412">`).
@@ -498,7 +498,7 @@ func (f *failures) Errorf(format string, args ...any) {
 }
 
 func TestAssertRendersComparesTheViewAndItsData(t *testing.T) {
-	client := laraveltest.New(t, viewApp(false)).WithHeader("Referer", "http://localhost/posts/create")
+	client := laraveltest.New(t, viewApp(false)).WithoutRedirects().From("/posts/create")
 
 	// The view reads a user that middleware put on the context.
 	client.Get("/about").AssertRenders("about", nil)
