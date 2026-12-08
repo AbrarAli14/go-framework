@@ -825,3 +825,30 @@ func TestRefreshDatabaseUsesTheConnectionThatDefaultNames(t *testing.T) {
 		t.Errorf("an unknown connection failed with %q, want %q", failing.failures, want)
 	}
 }
+
+func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
+	options := flights("")
+	options.Config.Database.Default = "primary"
+	options.Configure = func(cfg *config.Config, _ *config.Env) {
+		cfg.Database.Connections = map[string]config.Connection{
+			"primary": {URL: "sqlite::memory:"},
+		}
+	}
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	ctx := client.Context()
+
+	if err := db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": "JFK", "status": "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	client.OnConnection("primary").AssertDatabaseHas("laraveltest_flights", db.Values{"name": "JFK"})
+
+	// db.Connection(ctx, "primary") and db.From(ctx) share the same RefreshDatabase transaction.
+	if !db.From(db.Connection(ctx, "primary")).InTransaction() {
+		t.Fatal("db.Connection(ctx, \"primary\") is not inside the RefreshDatabase transaction")
+	}
+	count, err := db.Table("laraveltest_flights").Count(db.Connection(ctx, "primary"))
+	if err != nil || count != 1 {
+		t.Fatalf("Count on named default connection = (%d, %v), want (1, nil)", count, err)
+	}
+}

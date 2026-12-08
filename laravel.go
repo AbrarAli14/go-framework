@@ -460,7 +460,8 @@ func New(options Options) (*App, error) {
 			conn = db.Unavailable(dbErr)
 		}
 	}
-	connections, connectionsErr := openConnections(cfg, logger, options.Drivers, options.QueryListener)
+	baseConn := conn
+	connections, connectionsErr := openConnections(cfg, baseConn, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
@@ -499,6 +500,10 @@ func New(options Options) (*App, error) {
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
+		if other == baseConn {
+			connections[name] = conn
+			continue
+		}
 		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	}
 	proxies, proxiesErr := web.ParseProxies(m.Proxies...)
@@ -727,7 +732,9 @@ func (a *App) Context(ctx context.Context) context.Context {
 func (a *App) Close() error {
 	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
 	for _, conn := range a.connections {
-		errs = append(errs, conn.Close())
+		if conn != a.db {
+			errs = append(errs, conn.Close())
+		}
 	}
 	if a.logs != nil {
 		errs = append(errs, a.logs.Close())
@@ -854,10 +861,14 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 	}, drivers...)
 }
 
-func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
+func openConnections(cfg *config.Config, defaultConn *db.DB, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
 	for name, connection := range cfg.Database.Connections {
+		if cfg.Database.Default != "" && name == cfg.Database.Default && defaultConn != nil {
+			connections[name] = defaultConn
+			continue
+		}
 		if connection.URL == "" {
 			connections[name] = db.Unavailable(fmt.Errorf("laravel: the database connection %s has no URL: set it in config.Database.Connections", name))
 			continue

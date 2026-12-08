@@ -2,6 +2,7 @@ package laravel_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -279,6 +280,25 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	want := []string{"insert into marker (name) values (?)", "select 1"}
 	if diff := cmp.Diff(want, listened); diff != "" {
 		t.Errorf("the listener saw other queries (-want +got):\n%s", diff)
+	}
+
+	// Querying the named default connection joins active transactions on the default database.
+	rollback := errors.New("abort")
+	err = db.Transaction(ctx, func(txCtx context.Context) error {
+		named := db.Connection(txCtx, "main")
+		if !db.From(named).InTransaction() {
+			t.Fatal("db.Connection(txCtx, \"main\") did not join the default transaction")
+		}
+		if _, err := db.Exec(named, "insert into marker (name) values (?)", "rolled-back"); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("Transaction returned %v, want rollback error", err)
+	}
+	if n, err := db.Table("marker").Count(ctx); err != nil || n != 1 {
+		t.Fatalf("marker count = (%d, %v), want (1, nil)", n, err)
 	}
 
 	options.Config.Database.Default = "mian"
