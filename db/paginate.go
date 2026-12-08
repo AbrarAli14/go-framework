@@ -101,15 +101,21 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 		}
 	}
 
+	columns := make([]string, len(orders))
+	for i, o := range orders {
+		columns[i] = o.column
+	}
+	keysBase := pageKeys{columns: columns, types: keyTypes(q, reflect.TypeFor[T](), columns)}
+
 	cursor := page.Cursor
-	if !cursorFits(q, cursor, orders, reflect.TypeFor[T]()) {
+	if !cursorFits(cursor, orders, keysBase.types) {
 		cursor = pagination.Cursor{}
 	}
 	size := max(page.Size, 1)
-	rows, keys, err := cursorRows(ctx, q, orders, cursor, size, get)
+	rows, keys, err := cursorRows(ctx, q, orders, keysBase, cursor, size, get)
 	if FailureOf(err) == InvalidValue && !cursor.IsZero() {
 		cursor = pagination.Cursor{}
-		rows, keys, err = cursorRows(ctx, q, orders, cursor, size, get)
+		rows, keys, err = cursorRows(ctx, q, orders, keysBase, cursor, size, get)
 	}
 	if err != nil {
 		return nil, err
@@ -153,30 +159,13 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 // that anyone may edit, and a value that doesn't fit, such as "abc" for an
 // integer ID, fails the query on some databases, so it reads the first
 // page instead.
-func cursorFits(q *Query, cursor pagination.Cursor, orders []order, row reflect.Type) bool {
-	var fields []Field
-	if !scansWhole(row) {
-		fields = Fields(row)
-	}
-
-	for _, o := range orders {
+func cursorFits(cursor pagination.Cursor, orders []order, types []reflect.Type) bool {
+	for i, o := range orders {
 		value, ok := cursor.Values[o.column]
 		if !ok {
 			return false
 		}
-		if fields == nil {
-			if !fits(value, row) {
-				return false
-			}
-			continue
-		}
-		// Another table's column has no field of the row's type to check.
-		if !q.ownColumn(o.column) {
-			continue
-		}
-		column := withoutTable(o.column)
-		// A row without the column's field fails later, with an error that names it.
-		if i := slices.IndexFunc(fields, func(f Field) bool { return f.Column == column }); i >= 0 && !fits(value, row.FieldByIndex(fields[i].Index).Type) {
+		if types[i] != nil && !fits(value, types[i]) {
 			return false
 		}
 	}
@@ -235,14 +224,10 @@ func fits(value any, t reflect.Type) bool {
 // PostgreSQL uuid, which fails the query with an InvalidValue. On
 // PostgreSQL, a failed query aborts the transaction it's in, so the query
 // runs in a savepoint there, and the transaction carries on when it fails.
-func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
+func cursorRows[T any](ctx context.Context, q *Query, orders []order, keys pageKeys, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
 	page := q.cursorPage(orders, cursor, !cursor.IsZero() && cursor.Before, size)
-	columns := make([]string, len(orders))
-	for i, o := range orders {
-		columns[i] = o.column
-	}
-	keys := &pageKeys{columns: columns, types: keyTypes(q, reflect.TypeFor[T](), columns)}
-	page.keys = keys
+	pageKeys := keys
+	page.keys = &pageKeys
 
 	var rows []T
 	var err error
@@ -259,7 +244,7 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 	if err != nil {
 		return nil, nil, err
 	}
-	values, err := rowKeys("CursorPaginate", keys, rows)
+	values, err := rowKeys("CursorPaginate", &pageKeys, rows)
 
 	return rows, values, err
 }

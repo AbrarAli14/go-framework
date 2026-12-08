@@ -563,3 +563,103 @@ func TestCursorPaginateReadsOnlyThePageDeepInTheOrderOnPostgres(t *testing.T) {
 		}
 	})
 }
+
+func TestScalarPaginationReadsKeyColumnsByTheirOwnType(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		// ChunkByID with a scalar selection whose type differs from the key column.
+		var publishedCount int
+		for chunk, err := range db.Table("dbtest_posts").Select("published_at").ChunkByID[*time.Time](ctx, 2, "id") {
+			if err != nil {
+				t.Fatalf("ChunkByID[*time.Time] selecting published_at failed: %v", err)
+			}
+			publishedCount += len(chunk)
+		}
+		if publishedCount != 3 {
+			t.Errorf("ChunkByID[*time.Time] read %d rows, want 3", publishedCount)
+		}
+
+		// ChunkByID[string] with a non-string key column reads and binds the key as its own type.
+		var titles []string
+		for chunk, err := range db.Table("dbtest_posts").Select("title as label").ChunkByID[string](ctx, 2, "id") {
+			if err != nil {
+				t.Fatalf("ChunkByID[string] selecting title failed: %v", err)
+			}
+			titles = append(titles, chunk...)
+		}
+		if !cmp.Equal(titles, []string{"Hello", "Popular", "Draft"}) {
+			t.Errorf("ChunkByID[string] got %v, want [Hello Popular Draft]", titles)
+		}
+
+		// ChunkByID[string] chunked by votes (12, 99, 500) preserves numeric ordering instead of comparing "99" > "500".
+		var byVotes []string
+		for chunk, err := range db.Table("dbtest_posts").Select("title").ChunkByID[string](ctx, 2, "votes") {
+			if err != nil {
+				t.Fatalf("ChunkByID[string] by votes failed: %v", err)
+			}
+			byVotes = append(byVotes, chunk...)
+		}
+		if !cmp.Equal(byVotes, []string{"Hello", "Popular", "Draft"}) {
+			t.Errorf("ChunkByID[string] by votes got %v, want [Hello Popular Draft]", byVotes)
+		}
+
+		// CursorPaginate selecting a scalar column while ordering by columns of other types.
+		timesPage1, err := db.Table("dbtest_posts").Select("published_at").OrderBy("id").CursorPaginate[*time.Time](ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatalf("CursorPaginate[*time.Time] page 1 failed: %v", err)
+		}
+		timesPage2, err := db.Table("dbtest_posts").Select("published_at").OrderBy("id").CursorPaginate[*time.Time](ctx, pagination.Page{Size: 2, Cursor: timesPage1.NextCursor()})
+		if err != nil {
+			t.Fatalf("CursorPaginate[*time.Time] page 2 failed: %v", err)
+		}
+		if len(timesPage1.Items()) != 2 || len(timesPage2.Items()) != 1 || timesPage2.Items()[0] != nil {
+			t.Errorf("CursorPaginate[*time.Time] pages = %v, %v, want 2 items then [nil]", timesPage1.Items(), timesPage2.Items())
+		}
+
+		// Multi-column order where none matches the scalar row type (votes by title, id).
+		votesQuery := db.Table("dbtest_posts").Select("votes").OrderBy("title").OrderBy("id")
+		v1, err := votesQuery.CursorPaginate[int](ctx, pagination.Page{Size: 1})
+		if err != nil {
+			t.Fatalf("votes page 1 failed: %v", err)
+		}
+		v2, err := votesQuery.CursorPaginate[int](ctx, pagination.Page{Size: 1, Cursor: v1.NextCursor()})
+		if err != nil {
+			t.Fatalf("votes page 2 failed: %v", err)
+		}
+		v3, err := votesQuery.CursorPaginate[int](ctx, pagination.Page{Size: 1, Cursor: v2.NextCursor()})
+		if err != nil {
+			t.Fatalf("votes page 3 failed: %v", err)
+		}
+		if got := []int{v1.Items()[0], v2.Items()[0], v3.Items()[0]}; !cmp.Equal(got, []int{500, 12, 99}) {
+			t.Errorf("CursorPaginate[int] ordered by title, id = %v, want [500 12 99]", got)
+		}
+		back, err := votesQuery.CursorPaginate[int](ctx, pagination.Page{Size: 1, Cursor: v2.PreviousCursor()})
+		if err != nil || !cmp.Equal(back.Items(), []int{500}) {
+			t.Errorf("CursorPaginate[int] backward from page 2 = %v (%v), want [500]", back.Items(), err)
+		}
+
+		// Multi-column order where the first order column matches the scalar type and id does not.
+		titlesQuery := db.Table("dbtest_posts").Select("dbtest_posts.title as heading").OrderBy("title").OrderBy("id")
+		t1, err := titlesQuery.CursorPaginate[string](ctx, pagination.Page{Size: 1})
+		if err != nil {
+			t.Fatalf("titles page 1 failed: %v", err)
+		}
+		t2, err := titlesQuery.CursorPaginate[string](ctx, pagination.Page{Size: 1, Cursor: t1.NextCursor()})
+		if err != nil {
+			t.Fatalf("titles page 2 failed: %v", err)
+		}
+		if !cmp.Equal(t1.Items(), []string{"Draft"}) || !cmp.Equal(t2.Items(), []string{"Hello"}) {
+			t.Errorf("CursorPaginate[string] ordered by title, id = %v, %v, want [Draft], [Hello]", t1.Items(), t2.Items())
+		}
+
+		// Single matching scalar column still rejects a mismatched tampered cursor.
+		tampered, err := db.Table("dbtest_posts").Select("votes").OrderBy("votes").CursorPaginate[int](ctx, pagination.Page{
+			Size:   1,
+			Cursor: pagination.Cursor{Values: map[string]any{"votes": "abc"}},
+		})
+		if err != nil || !cmp.Equal(tampered.Items(), []int{12}) {
+			t.Errorf("tampered cursor returned %v (%v), want first page [12]", tampered.Items(), err)
+		}
+	})
+}

@@ -34,15 +34,16 @@ func keyName(i int) string {
 }
 
 // keyTypes returns the types to read columns as for rows of type t, which
-// q reads: the type of the field for each column of q's own table, or t
-// itself when it's a single value. Another table's column, such as u.votes
-// beside a Post's Votes, and a column without a field read as their driver
-// reads them.
+// q reads: the type of the field for each column of q's own table, t itself
+// when t scans a single selected column matching that key, or nil otherwise
+// so the key reads as its driver reads it.
 func keyTypes(q *Query, t reflect.Type, columns []string) []reflect.Type {
 	types := make([]reflect.Type, len(columns))
 	if scansWhole(t) {
-		if len(columns) == 1 {
-			types[0] = t
+		for i, column := range columns {
+			if q.keyReadsScalar(column) {
+				types[i] = t
+			}
 		}
 		return types
 	}
@@ -59,6 +60,25 @@ func keyTypes(q *Query, t reflect.Type, columns []string) []reflect.Type {
 	}
 
 	return types
+}
+
+// keyReadsScalar reports whether q explicitly selects column as its sole
+// projected column, meaning a scalar row type represents column itself.
+func (q *Query) keyReadsScalar(column string) bool {
+	if len(q.columns) != 1 || q.columns[0].name == "" || q.columns[0].wildcard() {
+		return false
+	}
+	source := q.columns[0].source()
+	switch {
+	case source == column:
+		return true
+	case qualifier(column) == "" && qualifier(source) != "":
+		return q.ownColumn(source) && withoutTable(source) == column
+	case qualifier(column) != "" && qualifier(source) == "":
+		return q.ownColumn(column) && source == withoutTable(column)
+	default:
+		return false
+	}
 }
 
 // ownColumn reports whether column names a column of the table the query
