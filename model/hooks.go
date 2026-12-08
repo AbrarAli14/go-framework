@@ -105,9 +105,9 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 	return changed, nil
 }
 
-// assign sets the field to value: a value of its type, a value its pointer
-// type points to, or a number or a string that converts to it (including into
-// a pointer field). Nil leaves the field at its zero value.
+// assign sets the field to value: a value of its type, a pointer to one, a
+// value its pointer type points to, or a number or a string that converts to
+// it. Nil leaves the field at its zero value.
 func assign(field reflect.Value, value any) error {
 	if value == nil {
 		return nil
@@ -115,9 +115,25 @@ func assign(field reflect.Value, value any) error {
 	v := reflect.ValueOf(value)
 	t := field.Type()
 
-	switch {
-	case v.Type().AssignableTo(t):
+	if v.Type().AssignableTo(t) {
 		field.Set(v)
+		return nil
+	}
+	if v.Kind() == reflect.Pointer && v.Type().Elem().Kind() != reflect.Interface {
+		if v.IsNil() {
+			if t.Kind() == reflect.Pointer && assign(reflect.New(t.Elem()).Elem(), reflect.Zero(v.Type().Elem()).Interface()) == nil {
+				field.SetZero()
+				return nil
+			}
+			return fmt.Errorf("a %s isn't a %s", v.Type(), t)
+		}
+		if err := assign(field, v.Elem().Interface()); err != nil {
+			return fmt.Errorf("a %s isn't a %s", v.Type(), t)
+		}
+		return nil
+	}
+
+	switch {
 	case t.Kind() == reflect.Pointer && v.Type().AssignableTo(t.Elem()):
 		p := reflect.New(t.Elem())
 		p.Elem().Set(v)

@@ -2039,6 +2039,7 @@ type CoercedPost struct {
 	ID     int64
 	Title  string
 	Slug   string
+	Body   *CoercedStatus
 	Votes  *int64
 	Status *CoercedStatus
 }
@@ -2076,6 +2077,47 @@ func TestCoercedValuesFillPointerFieldsInHooksAndDirtyChecks(t *testing.T) {
 		}
 		if len(queries) != 0 {
 			t.Errorf("no-op Update with coerced pointer values ran %d queries %v, want 0", len(queries), queries)
+		}
+
+		// Pointer values of convertible types (such as unwrapped validation.Sometimes[*int]
+		// or *string) and typed nil pointers should also fill pointer fields and match in dirty checks.
+		votes := 7
+		status := "draft"
+		var nilBody *string
+		ptrPost, created, err := model.FirstOrCreate[CoercedPost](ctx,
+			db.Values{"slug": "coerced-ptr-post"},
+			db.Values{"votes": &votes, "status": &status, "body": nilBody},
+		)
+		if err != nil {
+			t.Fatalf("FirstOrCreate with pointer values failed: %v", err)
+		}
+		if !created || ptrPost.Votes == nil || *ptrPost.Votes != 7 || ptrPost.Status == nil || *ptrPost.Status != "draft" || ptrPost.Body != nil {
+			t.Fatalf("created ptrPost = %+v (created=%v), want votes 7, status draft, body nil", ptrPost, created)
+		}
+
+		queries, err = capture(func() error {
+			return model.Update(ctx, &ptrPost, db.Values{"votes": &votes, "status": &status, "body": nilBody})
+		})
+		if err != nil {
+			t.Fatalf("Update with pointer values failed: %v", err)
+		}
+		if len(queries) != 0 {
+			t.Errorf("no-op Update with matching pointer values ran %d queries %v, want 0", len(queries), queries)
+		}
+
+		// Incompatible typed nil pointers must still be rejected.
+		if _, _, err := model.FirstOrCreate[CoercedPost](ctx,
+			db.Values{"slug": "coerced-bad-nil"},
+			db.Values{"votes": nilBody},
+		); err == nil {
+			t.Errorf("FirstOrCreate accepted (*string)(nil) for *int64 votes, want an error")
+		}
+		var nilTitle *string
+		if _, _, err := model.FirstOrCreate[CoercedPost](ctx,
+			db.Values{"slug": "coerced-bad-nonptr"},
+			db.Values{"title": nilTitle},
+		); err == nil {
+			t.Errorf("FirstOrCreate accepted (*string)(nil) for non-pointer string title, want an error")
 		}
 	})
 }
