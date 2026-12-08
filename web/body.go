@@ -76,7 +76,10 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 }
 
 // JSON unmarshals the request body as JSON into a new value of type T (such as
-// a struct or slice) while leaving r.Body buffered and readable again. It
+// a struct or slice) while leaving r.Body buffered and readable again. The
+// request's input transforms, such as [go.laravel.com/middleware.TrimStrings],
+// apply to the body's values first, keyed by dot path: a list's items are
+// 0, 1, and so on, and a single value is item 0. It
 // returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON,
 // and a 413 [*Error] if the body exceeds its [Limits] or its JSON keys add up
 // to more than ten times [Limits.Body].
@@ -99,6 +102,11 @@ func (r *Request) JSONInto(dst any) error {
 	}
 	if err := checkJSONLimits(raw, -1, maxJSONKeyBytes(r.state.limits.Body)); err != nil {
 		return err
+	}
+	if transforms := r.state.input.transformList(); len(transforms) > 0 {
+		if raw, err = transformJSON(raw, transforms); err != nil {
+			return err
+		}
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return &Error{Status: http.StatusBadRequest, Message: "The request body must be valid JSON.", Err: err}
@@ -255,22 +263,8 @@ func (in *input) jsonNumbers() json.Options {
 			return err
 		}
 		text := string(raw)
-		if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
-			if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-				*value = integer
-				return nil
-			}
-			if text[0] != '-' {
-				if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-					*value = unsigned
-					return nil
-				}
-			}
-		}
-
-		number, err := strconv.ParseFloat(text, 64)
-		*value = number
-		if err == nil {
+		*value, err = parseNumber(text)
+		if _, isFloat := (*value).(float64); isFloat && err == nil {
 			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
 					in.numberText = map[jsontext.Pointer]string{}
@@ -281,6 +275,173 @@ func (in *input) jsonNumbers() json.Options {
 
 		return err
 	}))
+}
+
+// parseNumber decodes a JSON number as an int64 or uint64 when float64 would
+// lose its precision past 2^53, and as a float64 otherwise.
+func parseNumber(text string) (any, error) {
+	if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+			return integer, nil
+		}
+		if text[0] != '-' {
+			if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+				return unsigned, nil
+			}
+		}
+	}
+
+	return strconv.ParseFloat(text, 64)
+}
+
+// transformJSON runs transforms on each scalar value in raw, keyed by its dot
+// path, and splices only the values they change into the output so untouched
+// payloads allocate nothing and untouched numbers keep their exact text.
+func transformJSON(raw []byte, transforms []func(string, any) any) ([]byte, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	var parentsBuf [maxInputNesting + 1]int
+	parents := parentsBuf[:0]
+	var path []byte
+	var out []byte
+	var copied, prevEnd int64
+
+	for {
+		depth := dec.StackDepth()
+		var parentKind jsontext.Kind
+		var parentLen int64
+		if depth > 0 {
+			parentKind, parentLen = dec.StackIndex(depth)
+		}
+
+		tok, err := dec.ReadToken()
+		if err == io.EOF {
+			if out == nil {
+				return raw, nil
+			}
+			return append(out, raw[copied:]...), nil
+		}
+		if err != nil {
+			return nil, &Error{Status: http.StatusBadRequest, Message: "The request body must be valid JSON.", Err: err}
+		}
+
+		end := dec.InputOffset()
+		kind := tok.Kind()
+
+		if kind == '}' || kind == ']' {
+			if len(parents) > 0 {
+				parents = parents[:len(parents)-1]
+			}
+			if len(parents) > 0 {
+				path = path[:parents[len(parents)-1]]
+			} else {
+				path = path[:0]
+			}
+			prevEnd = end
+			continue
+		}
+
+		if depth > 0 {
+			if parentKind == '{' && parentLen%2 == 0 {
+				path = path[:parents[len(parents)-1]]
+				if len(parents) > 1 {
+					path = append(path, '.')
+				}
+				path = append(path, tok.String()...)
+				prevEnd = end
+				continue
+			}
+			if parentKind == '[' {
+				path = path[:parents[len(parents)-1]]
+				if len(parents) > 1 {
+					path = append(path, '.')
+				}
+				path = strconv.AppendInt(path, parentLen, 10)
+			}
+		}
+
+		if kind == '{' || kind == '[' {
+			parents = append(parents, len(path))
+			prevEnd = end
+			continue
+		}
+
+		start := tokenStart(raw, prevEnd, end)
+		prevEnd = end
+
+		value, ok := jsonScalar(tok, raw[start:end])
+		if !ok {
+			continue
+		}
+
+		key := "0"
+		if len(parents) > 0 {
+			key = string(path)
+		}
+
+		changed := applyJSONTransforms(key, value, transforms)
+		if changed == value {
+			continue
+		}
+
+		encoded, err := json.Marshal(changed)
+		if err != nil {
+			return nil, fmt.Errorf("web: encode transformed JSON value at %q: %w", key, err)
+		}
+		if out == nil {
+			out = make([]byte, 0, len(raw))
+		}
+		out = append(out, raw[copied:start]...)
+		out = append(out, encoded...)
+		copied = end
+	}
+}
+
+func tokenStart(raw []byte, from, to int64) int64 {
+	for from < to {
+		switch raw[from] {
+		case ' ', '\t', '\r', '\n', ':', ',':
+			from++
+		default:
+			return from
+		}
+	}
+
+	return from
+}
+
+func jsonScalar(tok jsontext.Token, rawToken []byte) (any, bool) {
+	switch tok.Kind() {
+	case '"':
+		return tok.String(), true
+	case 't', 'f':
+		return tok.Bool(), true
+	case 'n':
+		return nil, true
+	case '0':
+		if len(rawToken) <= 15 {
+			number, err := tok.Float()
+			return number, err == nil
+		}
+		number, err := parseNumber(string(rawToken))
+		return number, err == nil
+	}
+
+	return nil, false
+}
+
+func applyJSONTransforms(key string, value any, transforms []func(string, any) any) any {
+	current := value
+	for i, transform := range transforms {
+		current = transform(key, current)
+		if i+1 < len(transforms) {
+			switch current.(type) {
+			case map[string]any, []any:
+				return transformValue(current, key, "", transforms[i+1:], false, nil)
+			}
+		}
+	}
+
+	return current
 }
 
 func (r *Request) readForm() (map[string]any, error) {

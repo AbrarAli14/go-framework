@@ -197,15 +197,36 @@ func Swap(s string, replacements map[string]string) string {
 // matching where * matches zero or more characters. For example,
 // Resembles("posts/1/edit", "posts/*") returns true.
 func Resembles(s, pattern string) bool {
-	text, wild := []rune(s), []rune(pattern)
+	first := strings.IndexByte(pattern, '*')
+	if first < 0 {
+		return s == pattern
+	}
+	if !strings.HasPrefix(s, pattern[:first]) {
+		return false
+	}
+	s = s[first:]
+	rest := pattern[first+1:]
+	last := strings.LastIndexByte(rest, '*')
+	if last < 0 {
+		return strings.HasSuffix(s, rest)
+	}
+	suffix := rest[last+1:]
+	if !strings.HasSuffix(s, suffix) {
+		return false
+	}
+	s = s[:len(s)-len(suffix)]
+	wild := pattern[first : first+1+last+1]
+
+	// UTF-8 is self-synchronizing and '*' is ASCII, so matching bytes gives the
+	// same result as matching runes without allocating []rune copies.
 	p, t := 0, 0
 	star, starText := -1, 0
-	for t < len(text) {
+	for t < len(s) {
 		switch {
 		case p < len(wild) && wild[p] == '*':
 			star, starText = p, t
 			p++
-		case p < len(wild) && wild[p] == text[t]:
+		case p < len(wild) && wild[p] == s[t]:
 			p++
 			t++
 		case star >= 0:

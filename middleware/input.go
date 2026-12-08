@@ -1,9 +1,9 @@
 package middleware
 
 import (
-	"slices"
 	"strings"
 
+	"go.laravel.com/str"
 	"go.laravel.com/web"
 )
 
@@ -12,13 +12,30 @@ import (
 // current_password) at any nesting depth are never trimmed.
 type TrimStrings struct {
 	// Except lists additional field dot paths to leave untrimmed, such as
-	// "profile.bio".
+	// "profile.bio". A * matches any characters, so "*.sku" names the sku of
+	// every item in a JSON list body.
 	Except []string
 }
 
 // Handle registers the string-trimming input transform on r and calls next.
 func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
-	r.Transform(except(m.Except, trim))
+	if len(m.Except) == 0 {
+		r.Transform(trim)
+	} else {
+		except := m.Except
+		r.Transform(func(key string, value any) any {
+			text, ok := value.(string)
+			if !ok {
+				return value
+			}
+			trimmed := strings.TrimSpace(text)
+			if trimmed == text || isPasswordField(key) || matchesAny(key, except) {
+				return value
+			}
+
+			return trimmed
+		})
+	}
 
 	return next(r)
 }
@@ -27,27 +44,40 @@ func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 // nil so blank form fields are treated as missing rather than "".
 type ConvertEmptyStrings struct {
 	// Except lists field dot paths to preserve as empty strings, such as
-	// "profile.bio".
+	// "profile.bio". A * matches any characters, so "*.note" names the note of
+	// every item in a JSON list body.
 	Except []string
 }
 
 // Handle registers the empty-string input transform on r and calls next.
 func (m ConvertEmptyStrings) Handle(r *web.Request, next web.Next) *web.Response {
-	r.Transform(except(m.Except, emptyToNil))
+	if len(m.Except) == 0 {
+		r.Transform(emptyToNil)
+	} else {
+		except := m.Except
+		r.Transform(func(key string, value any) any {
+			if value != "" || matchesAny(key, except) {
+				return value
+			}
+
+			return nil
+		})
+	}
 
 	return next(r)
 }
 
 func trim(key string, value any) any {
 	text, ok := value.(string)
-	if !ok || isPasswordField(key) {
+	if !ok {
 		return value
 	}
-	if trimmed := strings.TrimSpace(text); trimmed != text {
-		return trimmed
+	trimmed := strings.TrimSpace(text)
+	if trimmed == text || isPasswordField(key) {
+		return value
 	}
 
-	return value
+	return trimmed
 }
 
 func emptyToNil(_ string, value any) any {
@@ -58,20 +88,14 @@ func emptyToNil(_ string, value any) any {
 	return value
 }
 
-// except returns transform, leaving the fields in keys unchanged. Without
-// keys, it is transform itself, so the request needs no closure.
-func except(keys []string, transform func(key string, value any) any) func(key string, value any) any {
-	if len(keys) == 0 {
-		return transform
-	}
-
-	return func(key string, value any) any {
-		if slices.Contains(keys, key) {
-			return value
+func matchesAny(key string, patterns []string) bool {
+	for _, pattern := range patterns {
+		if str.Resembles(key, pattern) {
+			return true
 		}
-
-		return transform(key, value)
 	}
+
+	return false
 }
 
 func isPasswordField(key string) bool {

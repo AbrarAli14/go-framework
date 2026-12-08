@@ -295,6 +295,11 @@ func TestResembles(t *testing.T) {
 		{"Foo", "foo", false},
 		{"blah/baz", "blah/baz/foo", false},
 		{"ä*", "ä/", true},
+		{"a*a", "a", false},
+		{"a**b", "ab", true},
+		{"a*b*c", "ac", false},
+		{"*.sku", "0.sku", true},
+		{"*.sku", "0.note", false},
 	}
 	for _, test := range tests {
 		if got := str.Resembles(test.s, test.pattern); got != test.want {
