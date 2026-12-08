@@ -2032,3 +2032,50 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 		}
 	})
 }
+
+type CoercedStatus string
+
+type CoercedPost struct {
+	ID     int64
+	Title  string
+	Slug   string
+	Votes  *int64
+	Status *CoercedStatus
+}
+
+func (CoercedPost) TableName() string { return "modeltest_posts" }
+
+func (p *CoercedPost) Creating(_ context.Context) error {
+	if p.Title == "" {
+		p.Title = "Coerced"
+	}
+	return nil
+}
+
+func TestCoercedValuesFillPointerFieldsInHooksAndDirtyChecks(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+
+		post, created, err := model.FirstOrCreate[CoercedPost](ctx,
+			db.Values{"slug": "coerced-post"},
+			db.Values{"votes": 42, "status": "published"},
+		)
+		if err != nil {
+			t.Fatalf("FirstOrCreate with coerced pointer fields failed: %v", err)
+		}
+		if !created || post.Votes == nil || *post.Votes != 42 || post.Status == nil || *post.Status != "published" {
+			t.Fatalf("created post = %+v (created=%v), want votes 42 and status published", post, created)
+		}
+
+		// Updating with matching coerced values must recognize the fields as unchanged.
+		queries, err := capture(func() error {
+			return model.Update(ctx, &post, db.Values{"votes": 42, "status": "published"})
+		})
+		if err != nil {
+			t.Fatalf("Update failed: %v", err)
+		}
+		if len(queries) != 0 {
+			t.Errorf("no-op Update with coerced pointer values ran %d queries %v, want 0", len(queries), queries)
+		}
+	})
+}

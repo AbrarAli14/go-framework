@@ -106,8 +106,8 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 }
 
 // assign sets the field to value: a value of its type, a value its pointer
-// type points to, or a number or a string that converts to it. Nil leaves
-// the field at its zero value.
+// type points to, or a number or a string that converts to it (including into
+// a pointer field). Nil leaves the field at its zero value.
 func assign(field reflect.Value, value any) error {
 	if value == nil {
 		return nil
@@ -122,8 +122,12 @@ func assign(field reflect.Value, value any) error {
 		p := reflect.New(t.Elem())
 		p.Elem().Set(v)
 		field.Set(p)
-	case (isNumber(v.Kind()) && isNumber(t.Kind())) || (v.Kind() == reflect.String && t.Kind() == reflect.String):
+	case convertible(v.Type(), t):
 		field.Set(v.Convert(t))
+	case t.Kind() == reflect.Pointer && convertible(v.Type(), t.Elem()):
+		p := reflect.New(t.Elem())
+		p.Elem().Set(v.Convert(t.Elem()))
+		field.Set(p)
 	default:
 		if encrypted, err := fillEncrypted(field, value); encrypted {
 			return err
@@ -132,6 +136,10 @@ func assign(field reflect.Value, value any) error {
 	}
 
 	return nil
+}
+
+func convertible(from, to reflect.Type) bool {
+	return (isNumber(from.Kind()) && isNumber(to.Kind())) || (from.Kind() == reflect.String && to.Kind() == reflect.String)
 }
 
 func isNumber(kind reflect.Kind) bool {
