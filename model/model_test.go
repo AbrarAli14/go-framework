@@ -2032,3 +2032,40 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 		}
 	})
 }
+
+type PostStatus string
+
+type NullablePost struct {
+	ID     int64
+	Title  string
+	Slug   string
+	Body   *string
+	Votes  *int64
+	Status *PostStatus
+}
+
+func (NullablePost) TableName() string { return "modeltest_posts" }
+
+func (p *NullablePost) Creating(context.Context) error {
+	p.Title = "Nullable"
+	return nil
+}
+
+func TestConvertibleValuesFillPointerFields(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+		votes := 42
+		values := db.Values{"votes": &votes, "status": "published", "body": (*string)(nil)}
+
+		post, created, err := model.FirstOrCreate[NullablePost](ctx, db.Values{"slug": "nullable"}, values)
+		if err != nil || !created || *post.Votes != 42 || *post.Status != "published" || post.Body != nil {
+			t.Fatalf("FirstOrCreate returned %+v, %v, %v, want a created post with 42 votes, published, and no body", post, created, err)
+		}
+
+		values["votes"] = 42
+		queries, err := capture(func() error { return model.Update(ctx, &post, values) })
+		if err != nil || len(queries) != 0 {
+			t.Errorf("an update to the values the post holds ran %v, %v, want no queries", queries, err)
+		}
+	})
+}

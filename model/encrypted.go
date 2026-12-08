@@ -45,22 +45,12 @@ func (s *schema) encrypting(values db.Values) (db.Values, error) {
 	return encrypted, nil
 }
 
-// fillEncrypted sets field, a [crypt.Encrypted] or a pointer to one, to hold
-// the plain value. It reports false when field isn't encrypted.
+// fillEncrypted sets field, a [crypt.Encrypted], to hold the plain value. It
+// reports false when field isn't encrypted.
 func fillEncrypted(field reflect.Value, value any) (bool, error) {
-	t := field.Type()
-	if !isEncrypted(t) {
+	if !isEncrypted(field.Type()) {
 		return false, nil
 	}
-	if t.Kind() != reflect.Pointer {
-		return true, assign(field.FieldByName("Value"), value)
-	}
 
-	p := reflect.New(t.Elem())
-	if err := assign(p.Elem().FieldByName("Value"), value); err != nil {
-		return true, err
-	}
-	field.Set(p)
-
-	return true, nil
+	return true, assign(field.FieldByName("Value"), value)
 }

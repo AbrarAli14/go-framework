@@ -233,3 +233,29 @@ func TestAssociateCopiesAKeyThatIsADriverValuer(t *testing.T) {
 		t.Errorf("the invoice is %+v, want account_id %v and the account", invoice, account.ID)
 	}
 }
+
+type TeamCode string
+
+type CodedTeam struct {
+	ID   int
+	Code TeamCode
+}
+
+type TeamMember struct {
+	ID       int64
+	TeamID   *int64
+	Team     *CodedTeam `model:"belongs_to"`
+	TeamCode *string
+	ByCode   *CodedTeam `model:"belongs_to,foreign_key=team_code,owner_key=code"`
+}
+
+func TestAssociateConvertsKeysIntoNullableFields(t *testing.T) {
+	team := CodedTeam{ID: 7, Code: "core"}
+	var member TeamMember
+
+	model.Associate(&member, "team", &team)
+	model.Associate(&member, "by_code", &team)
+	if member.TeamID == nil || *member.TeamID != 7 || member.TeamCode == nil || *member.TeamCode != "core" {
+		t.Errorf("the member is %+v, want team_id 7 and team_code core", member)
+	}
+}
