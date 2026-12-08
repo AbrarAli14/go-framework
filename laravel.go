@@ -585,7 +585,9 @@ func New(options Options) (*App, error) {
 	if err != nil {
 		_ = conn.Close()
 		for _, other := range connections {
-			_ = other.Close()
+			if other != conn {
+				_ = other.Close()
+			}
 		}
 		_ = redisConnections.Close()
 		if logs != nil {

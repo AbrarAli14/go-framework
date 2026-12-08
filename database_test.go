@@ -282,12 +282,19 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 		t.Errorf("the listener saw other queries (-want +got):\n%s", diff)
 	}
 
+	if db.From(ctx).Pool() != db.From(db.Connection(ctx, "main")).Pool() {
+		t.Fatal(`db.Connection(ctx, "main") opened a separate pool from the default connection`)
+	}
+
 	// Querying the named default connection joins active transactions on the default database.
 	rollback := errors.New("abort")
 	err = db.Transaction(ctx, func(txCtx context.Context) error {
 		named := db.Connection(txCtx, "main")
 		if !db.From(named).InTransaction() {
 			t.Fatal("db.Connection(txCtx, \"main\") did not join the default transaction")
+		}
+		if db.From(db.Connection(txCtx, "audit")).InTransaction() {
+			t.Fatal(`db.Connection(txCtx, "audit") joined the default connection's transaction`)
 		}
 		if _, err := db.Exec(named, "insert into marker (name) values (?)", "rolled-back"); err != nil {
 			return err
@@ -299,6 +306,17 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	}
 	if n, err := db.Table("marker").Count(ctx); err != nil || n != 1 {
 		t.Fatalf("marker count = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// Querying another named connection inside its own transaction keeps that transaction.
+	err = db.Transaction(db.Connection(ctx, "audit"), func(txCtx context.Context) error {
+		if !db.From(db.Connection(txCtx, "audit")).InTransaction() {
+			t.Fatal(`db.Connection(txCtx, "audit") did not keep the active audit transaction`)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("audit transaction failed: %v", err)
 	}
 
 	options.Config.Database.Default = "mian"

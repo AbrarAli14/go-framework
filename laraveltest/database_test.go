@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -851,4 +852,17 @@ func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
 	if err != nil || count != 1 {
 		t.Fatalf("Count on named default connection = (%d, %v), want (1, nil)", count, err)
 	}
+
+	// A nested transaction (savepoint) keeps db.Connection(txCtx, "primary") inside the savepoint.
+	rollback := errors.New("abort")
+	err = db.Transaction(ctx, func(txCtx context.Context) error {
+		if err := db.Table("laraveltest_flights").Insert(db.Connection(txCtx, "primary"), db.Values{"name": "LAX", "status": "ok"}); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("nested Transaction returned %v, want rollback error", err)
+	}
+	client.OnConnection("primary").AssertDatabaseMissing("laraveltest_flights", db.Values{"name": "LAX"})
 }
