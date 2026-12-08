@@ -282,12 +282,18 @@ func (st *state) rootView(r *web.Request, p *page, props map[string]any, encoded
 	})
 }
 
-// inertiaKey matches the data-inertia attribute in an element's opening tag.
-var inertiaKey = regexp.MustCompile(`^<[^>]*?\sdata-inertia=["']([^"']*)["']`)
+var (
+	// inertiaKey matches the data-inertia attribute in an element's opening tag.
+	inertiaKey   = regexp.MustCompile(`^<[^>]*?\sdata-inertia=["']([^"']*)["']`)
+	titleElement = regexp.MustCompile(`(?i)^<title(?:\s|>)`)
+)
 
 // foreign returns the head elements that server-side rendering returned
 // whose data-inertia key none of the head's tags has. The rest render the
 // head's metadata again, from the head prop.
+//
+// SSR titles are also omitted when the head already has a title,
+// regardless of their data-inertia key.
 func foreign(tags, rendered []string) []string {
 	keys := map[string]bool{}
 	for _, tag := range tags {
@@ -298,6 +304,9 @@ func foreign(tags, rendered []string) []string {
 
 	var others []string
 	for _, element := range rendered {
+		if keys["title"] && titleElement.MatchString(element) {
+			continue
+		}
 		if match := inertiaKey.FindStringSubmatch(element); match == nil || !keys[match[1]] {
 			others = append(others, element)
 		}

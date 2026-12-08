@@ -17,6 +17,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/config"
+	"go.laravel.com/head"
 	"go.laravel.com/inertia"
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
@@ -777,7 +778,8 @@ func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 	routes := func(route *routing.Router, _ *config.Config) { route.Inertia("/", "Welcome") }
 
 	inertiaApp(t, inertiaOptions{cfg: enable(ssr.URL), routes: routes}).Get("/").AssertOK().
-		AssertSee("<head><title data-inertia=\"title\">Laravel</title>\n<title inertia>Welcome</title>\n<meta name=\"x\"></head>").
+		AssertTitle("Laravel").
+		AssertSee("<head><title data-inertia=\"title\">Laravel</title>\n<meta name=\"x\"></head>").
 		AssertSee(`<body><div id="app" data-server-rendered="true">Hi</div></body>`)
 	if !strings.HasPrefix(received, `/render {"component":"Welcome"`) {
 		t.Errorf("the SSR server received %q", received)
@@ -811,6 +813,51 @@ func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 		if reported == nil || !strings.Contains(reported.Error(), "server-side rendering at "+url) {
 			t.Errorf("for the SSR server at %s, the report was %v", url, reported)
 		}
+	}
+}
+
+func TestServerSideRenderingKeepsTheServersTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		title string
+	}{
+		{"empty key", `<title data-inertia="">SSR title</title>`},
+		{"different key", `<title data-inertia="client-title">SSR title</title>`},
+		{"matching key", `<title data-inertia="title">SSR title</title>`},
+		{"without key", `<title>SSR title</title>`},
+		{"uppercase", `<TITLE data-inertia="">SSR title</TITLE>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, map[string]any{
+					"head": []string{
+						tc.title,
+						`<meta data-inertia="description" name="description" content="SSR description">`,
+						`<meta data-inertia="client-extra" name="client-extra" content="Keep me">`,
+						`<link rel="preconnect" href="https://example.com">`,
+					},
+					"body": `<div id="app">Welcome</div>`,
+				})
+			}))
+			t.Cleanup(ssr.Close)
+
+			client := inertiaApp(t, inertiaOptions{
+				cfg: func(cfg *config.Config) {
+					cfg.App.Name = "Acme"
+					cfg.Inertia.SSR = true
+					cfg.Inertia.SSRURL = ssr.URL
+				},
+				routes: func(route *routing.Router, _ *config.Config) {
+					route.Inertia("/", "Welcome").WithHead(head.Head{Title: "Home", Description: "Server description"})
+				},
+			})
+			client.Get("/").AssertOK().AssertTitle("Home · Acme").
+				AssertMeta("description", "Server description").
+				AssertMeta("client-extra", "Keep me").
+				AssertLink("preconnect", "https://example.com").
+				AssertSee(`<body><div id="app">Welcome</div></body>`)
+		})
 	}
 }
 
