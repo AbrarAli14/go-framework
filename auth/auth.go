@@ -22,10 +22,9 @@
 //		return web.Fail(err)
 //	}
 //
-// Your user type is a struct, usually a model, with an ID field, a Password
-// field holding the bcrypt hash, and a RememberToken field of type string or
-// *string. Email verification also reads Email and EmailVerifiedAt (or a
-// boolean EmailVerified field).
+// Your user type is a struct, usually a model, that implements
+// [Authenticatable] with value receivers. Email verification also needs
+// [MustVerifyEmail].
 package auth
 
 import (
@@ -42,6 +41,7 @@ import (
 // current is what the request's guard does for code that doesn't name the
 // user type, such as middleware.
 type current interface {
+	authguard.Guard
 	userType() string
 	userID() string
 	attempt(ctx context.Context, login, password string, remember bool) error
@@ -68,7 +68,13 @@ type current interface {
 // User panics if ctx has no authentication guard or if the guard authenticates
 // a different user type than U.
 func User[U any](ctx context.Context) *U {
-	return guardOf[U](ctx).User().(*U)
+	c := currentFor[U](ctx)
+	user, ok := c.User().(*U)
+	if !ok {
+		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", c.userType(), typeName[U]()))
+	}
+
+	return user
 }
 
 // Check reports whether a user is authenticated in ctx. It panics if ctx has
@@ -130,17 +136,25 @@ func (unauthenticated) Respond(r *web.Request) *web.Response {
 // guardOf returns the request's guard for users of type U. It panics when
 // there is none, or when it logs in users of another type, since either is
 // a mistake in the program.
-func guardOf[U any](ctx context.Context) *guard[U] {
-	c, ok := find(ctx)
-	if !ok {
-		panic(fmt.Sprintf("auth: ctx has no authentication for %s: on a route, append auth.Session[%[1]s]{} to the web middleware group, after StartSession, or protect the route with auth.Via; %s", typeName[U](), noUserOutsideRequests))
-	}
+func guardOf[U Authenticatable](ctx context.Context) *guard[U] {
+	c := currentFor[U](ctx)
 	g, ok := c.(*guard[U])
 	if !ok {
 		panic(fmt.Sprintf("auth: this route's authentication logs in %s, not %s", c.userType(), typeName[U]()))
 	}
 
 	return g
+}
+
+// currentFor returns the request's guard, which should log in users of type
+// U. It panics when there is none.
+func currentFor[U any](ctx context.Context) current {
+	c, ok := find(ctx)
+	if !ok {
+		panic(fmt.Sprintf("auth: ctx has no authentication for %s: on a route, append auth.Session[%[1]s]{} to the web middleware group, after StartSession, or protect the route with auth.Via; %s", typeName[U](), noUserOutsideRequests))
+	}
+
+	return c
 }
 
 func currentOf(ctx context.Context) current {
@@ -171,11 +185,11 @@ func find(ctx context.Context) (current, bool) {
 //
 // Test helpers such as laraveltest's ActingAs also use WithUser to send
 // requests as a specific user.
-func WithUser[U any](ctx context.Context, user *U) context.Context {
+func WithUser[U Authenticatable](ctx context.Context, user *U) context.Context {
 	return authguard.With(ctx, &guard[U]{user: user, acting: true})
 }
 
-func actingAs[U any](ctx context.Context) (*U, bool) {
+func actingAs[U Authenticatable](ctx context.Context) (*U, bool) {
 	g, ok := authguard.Find(ctx).(*guard[U])
 	if !ok || !g.acting {
 		return nil, false

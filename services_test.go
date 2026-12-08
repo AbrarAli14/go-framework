@@ -2,6 +2,7 @@ package laravel_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +49,12 @@ type teller struct {
 	ID   int64
 	Name string
 }
+
+func (t teller) AuthIdentifier() string { return fmt.Sprint(t.ID) }
+
+func (t teller) AuthPassword() string { return "" }
+
+func (t teller) AuthRememberToken() string { return "" }
 
 // as names the user that ctx logs in, or "nobody".
 func as(ctx context.Context) string {

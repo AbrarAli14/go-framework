@@ -27,10 +27,8 @@ var ErrInvalidVerificationLink error = &web.Error{Status: http.StatusForbidden, 
 // "verification.verify". That route must declare {id} and {hash} parameters
 // holding the user's ID and a hash of their email address, so changing the
 // email invalidates existing links.
-func VerificationLink[U any](r *web.Request, user *U) (string, error) {
-	f := fieldsOf(user)
-
-	return urls.TemporarySignedRoute(r, "verification.verify", verificationLifetime, "id", f.id(), "hash", emailHash(f.email()))
+func VerificationLink[U MustVerifyEmail](r *web.Request, user *U) (string, error) {
+	return urls.TemporarySignedRoute(r, "verification.verify", verificationLifetime, "id", (*user).AuthIdentifier(), "hash", emailHash((*user).EmailForVerification()))
 }
 
 // SendVerificationLink queues a [VerificationEmail] containing
@@ -40,7 +38,7 @@ func VerificationLink[U any](r *web.Request, user *U) (string, error) {
 //
 // Queuing lets a background worker send the email without blocking the HTTP
 // request. To send a custom mailable, use [SendVerificationLinkWith].
-func SendVerificationLink[U any, P interface {
+func SendVerificationLink[U MustVerifyEmail, P interface {
 	*U
 	mail.Recipient
 }](r *web.Request, user P) error {
@@ -55,8 +53,8 @@ func SendVerificationLink[U any, P interface {
 //	err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *models.User, link string) error {
 //		return mail.To(user).Send(ctx, mails.VerifyEmail{Link: link})
 //	})
-func SendVerificationLinkWith[U any](r *web.Request, user *U, send func(ctx context.Context, user *U, link string) error) error {
-	if fieldsOf(user).emailVerified() {
+func SendVerificationLinkWith[U MustVerifyEmail](r *web.Request, user *U, send func(ctx context.Context, user *U, link string) error) error {
+	if (*user).HasVerifiedEmail() {
 		return nil
 	}
 	link, err := VerificationLink(r, user)
@@ -101,7 +99,7 @@ type linkEmail struct {
 // The application's [Users] provider for U must implement [EmailVerifier], as
 // [ModelUsers] does. VerifyEmail panics if r has no authentication guard for
 // type U.
-func VerifyEmail[U any](r *web.Request) (*U, error) {
+func VerifyEmail[U MustVerifyEmail](r *web.Request) (*U, error) {
 	ctx := r.Context()
 	g := guardOf[U](ctx)
 	user := g.currentUser()
@@ -109,11 +107,10 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 		return nil, ErrUnauthenticated
 	}
 
-	f := fieldsOf(user)
-	if err := checkVerificationLink(r, f); err != nil {
+	if err := checkVerificationLink(r, (*user).AuthIdentifier(), (*user).EmailForVerification()); err != nil {
 		return nil, err
 	}
-	if f.emailVerified() {
+	if (*user).HasVerifiedEmail() {
 		return user, nil
 	}
 
@@ -128,7 +125,7 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	if err := verifier.MarkEmailAsVerified(ctx, user); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, f.id())
+	fresh, err := a.users.Find(ctx, (*user).AuthIdentifier())
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +137,7 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	return fresh, nil
 }
 
-func checkVerificationLink(r *web.Request, f fields) error {
+func checkVerificationLink(r *web.Request, id, email string) error {
 	switch err := urls.Verify(r, r.URL); {
 	case errors.Is(err, urls.ErrExpired):
 		return &web.Error{Status: http.StatusForbidden, Message: "This link has expired.", Err: err}
@@ -153,7 +150,7 @@ func checkVerificationLink(r *web.Request, f fields) error {
 	matches := func(name, expected string) int {
 		return subtle.ConstantTimeCompare([]byte(r.PathValue(name)), []byte(expected))
 	}
-	if matches("id", f.id())&matches("hash", emailHash(f.email())) != 1 {
+	if matches("id", id)&matches("hash", emailHash(email)) != 1 {
 		return ErrInvalidVerificationLink
 	}
 

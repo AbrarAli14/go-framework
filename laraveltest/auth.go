@@ -19,7 +19,7 @@ import (
 // [Client.Context] also carries user for direct calls in tests:
 //
 //	err := billing.ChargeCart(client.ActingAs(&user).Context())
-func (c *Client) ActingAs[U any](user *U) *Client {
+func (c *Client) ActingAs[U auth.Authenticatable](user *U) *Client {
 	return c.WithContext(func(ctx context.Context) context.Context {
 		return auth.WithUser(ctx, user)
 	})

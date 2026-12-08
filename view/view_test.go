@@ -2,6 +2,7 @@ package view_test
 
 import (
 	"context"
+	"fmt"
 	"html/template"
 	"strings"
 	"sync"
@@ -64,6 +65,12 @@ type viewUser struct {
 	ID    int64
 	Staff bool
 }
+
+func (v viewUser) AuthIdentifier() string { return fmt.Sprint(v.ID) }
+
+func (v viewUser) AuthPassword() string { return "" }
+
+func (v viewUser) AuthRememberToken() string { return "" }
 
 func (u *viewUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
 

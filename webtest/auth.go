@@ -1,9 +1,7 @@
 package webtest
 
 import (
-	"fmt"
-	"reflect"
-
+	"go.laravel.com/auth"
 	"go.laravel.com/session"
 )
 
@@ -22,20 +20,14 @@ func (res *Response) AssertAuthenticated() *Response {
 }
 
 // AssertAuthenticatedAs fails the test unless user is signed in to the session
-// after the initial request finishes, comparing user's ID field against the
+// after the initial request finishes, comparing user's AuthIdentifier against the
 // user ID stored in the session, and returns res for chaining:
 //
 //	client.Post("/login", form).AssertAuthenticatedAs(&user)
-//
-// It fails the test immediately if type U has no exported ID field.
-func (res *Response) AssertAuthenticatedAs[U any](user *U) *Response {
+func (res *Response) AssertAuthenticatedAs[U auth.Authenticatable](user *U) *Response {
 	res.t.Helper()
 
-	field := reflect.ValueOf(user).Elem().FieldByName("ID")
-	if !field.IsValid() {
-		res.t.Fatalf("webtest: AssertAuthenticatedAs reads the user's ID field, but %s has none", reflect.TypeFor[U]())
-	}
-	want := fmt.Sprint(field.Interface())
+	want := (*user).AuthIdentifier()
 	switch id, ok := res.loggedIn(); {
 	case !ok:
 	case id == "":

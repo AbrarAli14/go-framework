@@ -18,7 +18,7 @@ type UserProvider struct {
 // [Options.Users]:
 //
 //	laravel.Users[models.User](models.Users{})
-func Users[U any](users auth.Users[U]) UserProvider {
+func Users[U auth.Authenticatable](users auth.Users[U]) UserProvider {
 	return UserProvider{user: reflect.TypeFor[U](), users: users}
 }
 

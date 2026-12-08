@@ -54,7 +54,7 @@ const (
 // Session loads the authenticated user before the handler runs so subsequent
 // reads with [User] or r.User cannot fail. Any database error during loading
 // fails the request immediately.
-type Session[U any] struct {
+type Session[U Authenticatable] struct {
 	// Username is the login identifier field used for failed [Attempt]
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
@@ -128,7 +128,7 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // sign-in flows. Validate upgrades outdated password hashes and works on both
 // session and stateless routes using the application's configured [Users]
 // provider.
-func Validate[U any](r *web.Request, login, password string) (*U, error) {
+func Validate[U Authenticatable](r *web.Request, login, password string) (*U, error) {
 	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
 		return g.accounts.validate(r.Context(), login, password)
 	}
@@ -141,7 +141,7 @@ func Validate[U any](r *web.Request, login, password string) (*U, error) {
 // remember is true, Login also issues a remember cookie. It returns an error
 // on routes without [Session], and panics if r has no authentication guard for
 // type U.
-func Login[U any](r *web.Request, user *U, remember bool) error {
+func Login[U Authenticatable](r *web.Request, user *U, remember bool) error {
 	return guardOf[U](r.Context()).login(r.Context(), user, remember)
 }
 
@@ -175,7 +175,7 @@ func UpdatePassword(r *web.Request, password string) error {
 
 // accounts finds and updates users of type U, and signs and hashes for
 // them.
-type accounts[U any] struct {
+type accounts[U Authenticatable] struct {
 	users Users[U]
 	// signer signs password fingerprints and reset tokens.
 	signer signer
@@ -184,7 +184,7 @@ type accounts[U any] struct {
 
 // usersOf returns the application's Users for U, or else ModelUsers that
 // finds users by the username column.
-func usersOf[U any](ctx context.Context, username string) Users[U] {
+func usersOf[U Authenticatable](ctx context.Context, username string) Users[U] {
 	if app, ok := scope.Find[interface {
 		Users(user reflect.Type) (any, bool)
 	}](ctx); ok {
@@ -200,7 +200,7 @@ func usersOf[U any](ctx context.Context, username string) Users[U] {
 // verification use: those of the request's auth.Session, or else the
 // application's Users with its keys and hasher, on routes that auth.Via
 // authenticates or that have no authentication.
-func accountsOf[U any](r *web.Request) (accounts[U], error) {
+func accountsOf[U Authenticatable](r *web.Request) (accounts[U], error) {
 	if g, ok := authguard.Find(r).(*guard[U]); ok && g.session != nil {
 		return g.accounts, nil
 	}
@@ -208,7 +208,7 @@ func accountsOf[U any](r *web.Request) (accounts[U], error) {
 	return newAccounts[U](r, "email")
 }
 
-func newAccounts[U any](r *web.Request, username string) (accounts[U], error) {
+func newAccounts[U Authenticatable](r *web.Request, username string) (accounts[U], error) {
 	encrypter, err := crypt.From(r)
 	if err != nil {
 		return accounts[U]{}, err
@@ -226,7 +226,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 	}
 	hashed := ""
 	if user != nil {
-		hashed = fieldsOf(user).password()
+		hashed = (*user).AuthPassword()
 	}
 	if !a.hasher.CheckLogin(password, hashed) {
 		return nil, nil
@@ -241,7 +241,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 			return nil, err
 		}
 
-		return a.users.Find(ctx, fieldsOf(user).id())
+		return a.users.Find(ctx, (*user).AuthIdentifier())
 	}
 
 	return user, nil
@@ -255,7 +255,7 @@ type remembered struct {
 }
 
 // guard is one request's authentication for users of type U.
-type guard[U any] struct {
+type guard[U Authenticatable] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
 	username string
@@ -331,7 +331,7 @@ func (g *guard[U]) load(ctx context.Context) (*U, error) {
 }
 
 func (g *guard[U]) rememberedBy(user *U, sent *remembered) bool {
-	token := fieldsOf(user).rememberToken()
+	token := (*user).AuthRememberToken()
 	matches := token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(sent.Token)) == 1
 
 	return matches && g.fingerprintMatches(user, sent.Fingerprint)
@@ -363,7 +363,7 @@ func (g *guard[U]) userID() string {
 		return ""
 	}
 
-	return fieldsOf(user).id()
+	return (*user).AuthIdentifier()
 }
 
 func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool) error {
@@ -387,7 +387,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	}
 
 	if remember {
-		token := fieldsOf(user).rememberToken()
+		token := (*user).AuthRememberToken()
 		if token == "" {
 			token = newToken()
 			if err := g.users.UpdateRememberToken(ctx, user, token); err != nil {
@@ -428,7 +428,7 @@ func (g *guard[U]) logout(ctx context.Context) error {
 func (g *guard[U]) checkPassword(password string) bool {
 	user := g.currentUser()
 
-	return user != nil && hash.Check(password, fieldsOf(user).password())
+	return user != nil && hash.Check(password, (*user).AuthPassword())
 }
 
 func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
@@ -447,7 +447,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 		return err
 	}
 
-	fresh, err := g.users.Find(ctx, fieldsOf(user).id())
+	fresh, err := g.users.Find(ctx, (*user).AuthIdentifier())
 	if err != nil {
 		return err
 	}
@@ -457,7 +457,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 
 	// The new fingerprint keeps this session logged in and ends the others.
 	g.startSession(fresh)
-	g.session.DestroyOtherSessions(fieldsOf(fresh).id())
+	g.session.DestroyOtherSessions((*fresh).AuthIdentifier())
 	if token := g.rememberToken(fresh); token != "" {
 		g.queueRememberCookie(fresh, token)
 	}
@@ -472,14 +472,19 @@ func (g *guard[U]) emailVerified() (verified, loggedIn bool) {
 		return false, false
 	}
 
-	return fieldsOf(user).emailVerified(), true
+	verifiable, ok := any(*user).(MustVerifyEmail)
+	if !ok {
+		panic(fmt.Sprintf("auth: RequireVerifiedEmail reads whether %s verified their email, but %[1]s doesn't implement auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods with value receivers", typeName[U]()))
+	}
+
+	return verifiable.HasVerifiedEmail(), true
 }
 
 // startSession gives the session a new ID, so one an attacker planted stops
 // working, and stores the user in it.
 func (g *guard[U]) startSession(user *U) {
 	g.session.Regenerate()
-	g.session.Put(session.UserIDKey, fieldsOf(user).id())
+	g.session.Put(session.UserIDKey, (*user).AuthIdentifier())
 	g.session.Put(fingerprintKey, g.fingerprint(user))
 }
 
@@ -493,8 +498,7 @@ func (g *guard[U]) rememberToken(user *U) string {
 		return token
 	}
 
-	f := fieldsOf(user)
-	if g.sent != nil && g.sent.ID == f.id() && g.sent.Token == f.rememberToken() {
+	if g.sent != nil && g.sent.ID == (*user).AuthIdentifier() && g.sent.Token == (*user).AuthRememberToken() {
 		return g.sent.Token
 	}
 
@@ -502,7 +506,7 @@ func (g *guard[U]) rememberToken(user *U) string {
 }
 
 func (g *guard[U]) queueRememberCookie(user *U, token string) {
-	value, _ := json.Marshal(remembered{ID: fieldsOf(user).id(), Token: token, Fingerprint: g.fingerprint(user)})
+	value, _ := json.Marshal(remembered{ID: (*user).AuthIdentifier(), Token: token, Fingerprint: g.fingerprint(user)})
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -538,11 +542,11 @@ func (g *guard[U]) requireSession(operation string) error {
 // fingerprint signs the user's password hash, so a session or remember
 // cookie stops working once the hash changes.
 func (g *guard[U]) fingerprint(user *U) string {
-	return g.signer.sign(fieldsOf(user).password())
+	return g.signer.sign((*user).AuthPassword())
 }
 
 func (g *guard[U]) fingerprintMatches(user *U, fingerprint string) bool {
-	return g.signer.verify(fieldsOf(user).password(), fingerprint)
+	return g.signer.verify((*user).AuthPassword(), fingerprint)
 }
 
 // A signer holds the application's keys, the current key first. It signs

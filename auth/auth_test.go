@@ -49,6 +49,22 @@ type User struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+func (u User) AuthIdentifier() string { return fmt.Sprint(u.ID) }
+
+func (u User) AuthPassword() string { return u.Password }
+
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
+func (u User) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u User) EmailForVerification() string { return u.Email }
+
 func (u User) MailAddress() mail.Address {
 	return mail.Address{Name: u.Name, Email: u.Email}
 }
@@ -730,6 +746,25 @@ func TestEveryRouteFindsUsersWithTheApplicationsUsers(t *testing.T) {
 type Admin struct {
 	ID    int64
 	Email string
+}
+
+func (a Admin) AuthIdentifier() string { return fmt.Sprint(a.ID) }
+
+func (a Admin) AuthPassword() string { return "" }
+
+func (a Admin) AuthRememberToken() string { return "" }
+
+func TestRequiringAVerifiedEmailNamesTheMethodsAUserTypeLacks(t *testing.T) {
+	// Admin can log in, but has no way to report a verified email.
+	req := httptest.NewRequest(http.MethodGet, "/billing", nil)
+	r := web.NewRequest(req.WithContext(auth.WithUser(req.Context(), &Admin{ID: 1})))
+
+	defer func() {
+		if message := fmt.Sprint(recover()); !strings.Contains(message, "auth_test.Admin doesn't implement auth.MustVerifyEmail") {
+			t.Errorf("RequireVerifiedEmail panicked with %q, want it to name auth.MustVerifyEmail", message)
+		}
+	}()
+	auth.RequireVerifiedEmail{}.Handle(r, func(*web.Request) *web.Response { return web.Text("billing") })
 }
 
 func TestTwoUsersForOneUserTypeStopTheApplicationFromStarting(t *testing.T) {

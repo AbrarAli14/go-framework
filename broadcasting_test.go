@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,12 @@ type channelUser struct {
 	Password      string
 	RememberToken string
 }
+
+func (c channelUser) AuthIdentifier() string { return fmt.Sprint(c.ID) }
+
+func (c channelUser) AuthPassword() string { return c.Password }
+
+func (c channelUser) AuthRememberToken() string { return c.RememberToken }
 
 func channelsApp(t *testing.T, cfg *config.Config, channels func(channel *routing.Channels)) *laraveltest.Client {
 	t.Helper()

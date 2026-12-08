@@ -338,6 +338,12 @@ type member struct {
 	RememberToken string
 }
 
+func (m member) AuthIdentifier() string { return fmt.Sprint(m.ID) }
+
+func (m member) AuthPassword() string { return m.Password }
+
+func (m member) AuthRememberToken() string { return m.RememberToken }
+
 // members finds the one member, Taylor.
 type members struct{}
 

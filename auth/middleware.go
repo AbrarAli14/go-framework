@@ -87,11 +87,11 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 // [Logout], and [UpdatePassword] return an error on stateless routes. Password
 // resets and [VerifyEmail] still work using the application's configured
 // [Users] provider.
-func Via[U any](user func(r *web.Request) (*U, error)) web.Middleware {
+func Via[U Authenticatable](user func(r *web.Request) (*U, error)) web.Middleware {
 	return via[U]{user}
 }
 
-type via[U any] struct {
+type via[U Authenticatable] struct {
 	guard func(r *web.Request) (*U, error)
 }
 
