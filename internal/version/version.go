@@ -3,4 +3,4 @@
 package version
 
 // Version is the current framework release version.
-const Version = "0.1.0"
+const Version = "0.3.0"
