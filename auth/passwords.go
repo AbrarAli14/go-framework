@@ -66,7 +66,7 @@ func SendResetLink[U Authenticatable, P interface {
 // cache.
 func SendResetLinkWith[U Authenticatable](r *web.Request, email string, send func(ctx context.Context, user *U, link string) error) error {
 	ctx := r.Context()
-	a, err := resetAccounts[U](r)
+	a, err := accountsOf[U](r)
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ func (m ResetPasswordEmail) Build() mail.Message {
 // It does not consume the token, so your reset page can warn users about an
 // expired link before they fill out the form.
 func ValidateResetToken[U Authenticatable](r *web.Request, email, token string) (*U, error) {
-	a, err := resetAccounts[U](r)
+	a, err := accountsOf[U](r)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func ValidateResetToken[U Authenticatable](r *web.Request, email, token string) 
 // [Login] if you want to sign them in automatically.
 func ResetPassword[U Authenticatable](r *web.Request, email, token, password string) (*U, error) {
 	ctx := r.Context()
-	a, err := resetAccounts[U](r)
+	a, err := accountsOf[U](r)
 	if err != nil {
 		return nil, err
 	}
@@ -198,18 +198,6 @@ func (a accounts[U]) validReset(ctx context.Context, email, token string) (*U, r
 	}
 
 	return user, entry, nil
-}
-
-func resetAccounts[U Authenticatable](r *web.Request) (accounts[U], error) {
-	a, err := accountsOf[U](r)
-	if err != nil {
-		return accounts[U]{}, err
-	}
-	if _, ok := a.users.(ModelUsers[U]); ok {
-		a.users = ModelUsers[U]{Username: "email"}
-	}
-
-	return a, nil
 }
 
 func resetKey[U Authenticatable](user *U) string {
