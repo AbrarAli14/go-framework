@@ -12,6 +12,7 @@
 package mysql
 
 import (
+	"context"
 	"database/sql"
 	sqldriver "database/sql/driver"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	driverpkg "github.com/go-sql-driver/mysql"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/dbpool"
 )
 
 // Driver is the [db.Driver] implementation for MySQL and MariaDB databases.
@@ -76,11 +78,16 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if config.Timeout == 0 {
 		config.Timeout = 10 * time.Second
 	}
-	connector, err := driverpkg.NewConnector(config)
+	rawConnector, err := driverpkg.NewConnector(config)
 	if err != nil {
 		return nil, 0, err
 	}
-	pool := sql.OpenDB(cfg.WrapConnector(connector))
+	policy := dbpool.Policy{
+		IdleTimeout: cfg.IdleTimeout,
+		MaxLifetime: cfg.MaxLifetime,
+		PingAfter:   time.Minute,
+	}
+	pool := sql.OpenDB(cfg.WrapConnector(connector{Connector: rawConnector, policy: policy}))
 	cfg.Apply(pool)
 
 	dialect := db.MySQL
@@ -89,6 +96,49 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	}
 
 	return pool, dialect, nil
+}
+
+type mysqlConn interface {
+	sqldriver.Conn
+	sqldriver.ConnPrepareContext
+	sqldriver.ConnBeginTx
+	sqldriver.ExecerContext
+	sqldriver.QueryerContext
+	sqldriver.Pinger
+	sqldriver.NamedValueChecker
+	sqldriver.SessionResetter
+	sqldriver.Validator
+}
+
+type connector struct {
+	sqldriver.Connector
+	policy dbpool.Policy
+}
+
+func (c connector) Connect(ctx context.Context) (sqldriver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mc, ok := conn.(mysqlConn)
+	if !ok {
+		return conn, nil
+	}
+
+	return &checkedConn{mysqlConn: mc, liveness: dbpool.New(c.policy)}, nil
+}
+
+type checkedConn struct {
+	mysqlConn
+	liveness dbpool.Tracker
+}
+
+func (c *checkedConn) IsValid() bool {
+	return c.mysqlConn.IsValid() && c.liveness.Valid()
+}
+
+func (c *checkedConn) ResetSession(ctx context.Context) error {
+	return c.liveness.Check(ctx, c.mysqlConn.ResetSession, c.mysqlConn.Ping)
 }
 
 func (driver) Code(err error) string {
