@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -462,6 +463,68 @@ func TestAStoredSessionRecordsTheClient(t *testing.T) {
 	if second.UserAgent != strings.Repeat("é", 500) {
 		t.Errorf("the user agent has %d characters, want its first 500", len([]rune(second.UserAgent)))
 	}
+}
+
+func TestStartSessionIsolatesTimedOutWithinHandlers(t *testing.T) {
+	store := session.NewMemoryStore(time.Hour)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	exited := make(chan struct{})
+
+	routes := func(route *routing.Router) {
+		route = route.Middleware(middleware.StartSession{Store: store})
+
+		route.Post("/seed", func(r *web.Request) *web.Response {
+			r.Session().Put("user", "alice")
+			r.Session().Put("cart.items", []any{"book"})
+			return web.NoContent()
+		})
+
+		route.Get("/state", func(r *web.Request) *web.Response {
+			user, _ := r.Session().Get("user").(string)
+			items, _ := r.Session().Get("cart.items").([]any)
+			notice, _ := r.Session().Get("notice").(string)
+			return web.Text("user=" + user + " items=" + strings.Join(toStrings(items), ",") + " notice=" + notice)
+		})
+
+		route.Get("/slow", web.Handler(func(r *web.Request) *web.Response {
+			defer close(exited)
+			close(started)
+			<-release
+
+			r.Session().Put("user", "mallory")
+			r.Session().Put("cart.items", []any{"hacked"})
+			r.Session().Flash("notice", "late")
+			r.Session().Invalidate()
+			return web.NoContent()
+		}).Within(5*time.Millisecond, errors.New("timed out")))
+	}
+
+	client := serve(t, settings(), routes)
+	id := client.Post("/seed", nil).AssertNoContent().Cookie("laravel_session").Value
+
+	client.WithCookie("laravel_session", id).WithHeader("Accept", "application/json").
+		Get("/slow").
+		AssertStatus(http.StatusServiceUnavailable)
+
+	<-started
+	close(release)
+	<-exited
+
+	after := client.WithCookie("laravel_session", id).Get("/state").
+		AssertOK().
+		AssertSee("user=alice items=book notice=")
+	if after.Cookie("laravel_session").Value != id {
+		t.Errorf("follow-up session ID = %q, want %q", after.Cookie("laravel_session").Value, id)
+	}
+}
+
+func toStrings(items []any) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i], _ = item.(string)
+	}
+	return out
 }
 
 // recordingStore records what each write says about its request.

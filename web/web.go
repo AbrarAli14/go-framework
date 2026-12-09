@@ -148,6 +148,7 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 		}()
 
 		frame := &withinFrame{state: *r.state}
+		frame.state.session = frame.state.session.Clone()
 		frame.req = Request{Request: r.Request.WithContext(ctx), state: &frame.state}
 
 		answered := withinAnswerPool.Get().(chan *Response)

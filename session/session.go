@@ -90,6 +90,55 @@ func New(id string, encoded []byte) *Session {
 	return s
 }
 
+// Clone returns an independent deep copy of s, or nil if s is nil.
+func (s *Session) Clone() *Session {
+	if s == nil {
+		return nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return &Session{
+		id:        s.id,
+		destroyed: slices.Clone(s.destroyed),
+		othersOf:  s.othersOf,
+		payload: payload{
+			Token:       s.payload.Token,
+			Data:        cloneSessionMap(s.payload.Data),
+			FlashNew:    slices.Clone(s.payload.FlashNew),
+			FlashOld:    slices.Clone(s.payload.FlashOld),
+			PreviousURL: s.payload.PreviousURL,
+		},
+	}
+}
+
+func cloneSessionMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	cloned := make(map[string]any, len(m))
+	for k, v := range m {
+		cloned[k] = cloneSessionValue(v)
+	}
+	return cloned
+}
+
+func cloneSessionValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneSessionMap(val)
+	case []any:
+		cloned := make([]any, len(val))
+		for i, elem := range val {
+			cloned[i] = cloneSessionValue(elem)
+		}
+		return cloned
+	default:
+		return val
+	}
+}
+
 // Encode serializes the session's payload (everything except its ID) to JSON
 // for storage in a [Store].
 func (s *Session) Encode() []byte {

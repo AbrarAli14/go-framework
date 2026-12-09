@@ -445,6 +445,88 @@ func TestAHandlerPastItsDeadlineCantChangeTheRequestThatAnswers(t *testing.T) {
 	c.Post("/fast", url.Values{"name": {"Taylor Otwell"}}).AssertStatus(http.StatusRequestEntityTooLarge)
 }
 
+func TestWithinIsolatesSessionMutationsAcrossTimeout(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	exited := make(chan struct{})
+
+	var slowSession *session.Session
+	var slowOrigID, slowOrigToken string
+	withSession := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		s := session.New("", nil)
+		s.Put("user.role", "member")
+		r.SetSession(s)
+		if r.URL.Path == "/slow" {
+			slowSession = s
+			slowOrigID = s.ID()
+			slowOrigToken = s.Token()
+		}
+
+		res := next(r)
+		role, _ := r.Session().Get("user.role").(string)
+		return res.
+			WithHeader("X-Role", role).
+			WithHeader("X-Leaked", strconv.FormatBool(r.Session().Exists("leaked"))).
+			WithHeader("X-Committed", strconv.FormatBool(r.Session().Exists("committed")))
+	})
+
+	slow := web.Handler(func(r *web.Request) *web.Response {
+		defer close(exited)
+		close(started)
+		<-release
+
+		r.Session().Put("user.role", "admin")
+		r.Session().Put("leaked", true)
+		r.Session().Flash("notice", "late")
+		r.Session().Regenerate()
+		return web.Text("slow")
+	}).Within(5*time.Millisecond, errors.New("timed out"))
+
+	fast := web.Handler(func(r *web.Request) *web.Response {
+		r.Session().Put("user.role", "editor")
+		r.Session().Put("committed", true)
+		return web.Text("fast")
+	}).Within(time.Second, errors.New("timed out"))
+
+	h := web.Handler(func(r *web.Request) *web.Response {
+		if r.URL.Path == "/slow" {
+			return slow(r)
+		}
+		return fast(r)
+	}).Through(withSession)
+
+	c := client(t, h).WithHeader("Accept", "application/json")
+
+	// Fast handlers finishing within the deadline commit session mutations back.
+	c.Get("/fast").
+		AssertOK().
+		AssertHeader("X-Role", "editor").
+		AssertHeader("X-Leaked", "false").
+		AssertHeader("X-Committed", "true")
+
+	// Timed-out handlers cannot mutate the session seen by the 503 response,
+	// even if they keep writing to r.Session() after the 503 is returned.
+	c.Get("/slow").
+		AssertStatus(http.StatusServiceUnavailable).
+		AssertHeader("X-Role", "member").
+		AssertHeader("X-Leaked", "false").
+		AssertHeader("X-Committed", "false")
+
+	<-started
+	close(release)
+	<-exited
+
+	if got, _ := slowSession.Get("user.role").(string); got != "member" {
+		t.Errorf("post-timeout user.role = %q, want member", got)
+	}
+	if slowSession.Exists("leaked") || slowSession.Exists("notice") {
+		t.Errorf("timed-out handler leaked keys into outer session")
+	}
+	if slowSession.ID() != slowOrigID || slowSession.Token() != slowOrigToken || len(slowSession.Destroyed()) != 0 {
+		t.Errorf("timed-out handler regenerated/destroyed outer session")
+	}
+}
+
 func TestWithinEnforcesTimeoutAfterClientDisconnects(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

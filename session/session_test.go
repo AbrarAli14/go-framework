@@ -306,3 +306,66 @@ func TestFlashInputScrubsNestedPasswordFieldsWithoutMutatingCaller(t *testing.T)
 		t.Errorf("caller's nestedSlice[0][password] was mutated")
 	}
 }
+
+func TestSessionCloneIsolatesState(t *testing.T) {
+	var nilSession *session.Session
+	if nilSession.Clone() != nil {
+		t.Fatal("Clone() on nil *Session = non-nil, want nil")
+	}
+
+	orig := session.New("", nil)
+	orig.Put("cart", map[string]any{
+		"items": []any{"book"},
+		"meta":  map[string]any{"coupon": "SAVE"},
+	})
+	orig.Flash("notice", "saved")
+	orig.SetPreviousURL("/before")
+	orig.Regenerate()
+	orig.DestroyOtherSessions("user-1")
+
+	origID := orig.ID()
+	origToken := orig.Token()
+	origDestroyed := orig.Destroyed()
+
+	cloned := orig.Clone()
+	if cloned == orig {
+		t.Fatal("Clone() returned the same *Session pointer")
+	}
+	if cloned.ID() != origID || cloned.Token() != origToken {
+		t.Fatalf("Clone() ID/Token = (%q, %q), want (%q, %q)", cloned.ID(), cloned.Token(), origID, origToken)
+	}
+
+	// Mutate every surface on the clone: nested maps/slices, flash, previous URL, ID/token, destroyed IDs, and othersOf.
+	cloned.Put("cart.meta.coupon", "HACK")
+	cloned.Put("cart.items", []any{"other"})
+	cloned.Put("extra", "late")
+	cloned.Flash("warn", "timed-out")
+	cloned.SetPreviousURL("/after")
+	cloned.Invalidate()
+	cloned.DestroyOtherSessions("user-2")
+
+	if got := orig.Get("cart.meta.coupon"); got != "SAVE" {
+		t.Errorf("orig cart.meta.coupon = %v, want SAVE", got)
+	}
+	if got := orig.Get("cart.items"); !cmp.Equal(got, []any{"book"}) {
+		t.Errorf("orig cart.items = %v, want [book]", got)
+	}
+	if orig.Exists("extra") || orig.Exists("warn") {
+		t.Errorf("mutations on clone leaked keys into orig")
+	}
+	if got := orig.Get("notice"); got != "saved" {
+		t.Errorf("orig flash notice = %v, want saved", got)
+	}
+	if got := orig.PreviousURL(); got != "/before" {
+		t.Errorf("orig PreviousURL = %q, want /before", got)
+	}
+	if orig.ID() != origID || orig.Token() != origToken {
+		t.Errorf("orig ID/Token mutated to (%q, %q), want (%q, %q)", orig.ID(), orig.Token(), origID, origToken)
+	}
+	if !cmp.Equal(orig.Destroyed(), origDestroyed) {
+		t.Errorf("orig Destroyed = %v, want %v", orig.Destroyed(), origDestroyed)
+	}
+	if orig.OthersDestroyed() != "user-1" {
+		t.Errorf("orig OthersDestroyed = %q, want user-1", orig.OthersDestroyed())
+	}
+}
