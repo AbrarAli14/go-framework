@@ -289,15 +289,9 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 	} else {
 		output, failure = r.attempt(name, entry.Tries, o.timeout, work)
 	}
-	if r.isLost() {
-		return "", ErrLeaseLost
-	}
-
 	if failure == nil {
 		entry.Output, entry.FinishedAt = output, r.now()
-		if err := r.record(entry); err != nil {
-			return "", err
-		}
+		r.record(entry)
 
 		return output, nil
 	}
@@ -305,17 +299,13 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 	entry.Error = failure.Error()
 	if _, fatal := errors.AsType[*fatalError](failure); fatal || entry.Tries >= o.tries {
 		entry.Status, entry.FinishedAt = Failed, r.now()
-		if err := r.record(entry); err != nil {
-			return "", err
-		}
+		r.record(entry)
 
 		return "", &StepFailedError{Step: name, Err: entry.Error}
 	}
 
 	entry.Status, entry.WakeAt = Pending, nextTry(failure, o.backoff, entry.Tries, r.now())
-	if err := r.record(entry); err != nil {
-		return "", err
-	}
+	r.record(entry)
 	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", failure)
 	r.suspend(entry.WakeAt)
 
@@ -641,16 +631,17 @@ func (r *Run) sleep(until func(now time.Time) time.Time, options []SleepOption) 
 	entry := Entry{Kind: KindSleep, Name: name, Status: Pending, StartedAt: now, WakeAt: until(now)}
 	if found {
 		entry.StartedAt, entry.WakeAt = recorded.StartedAt, recorded.WakeAt
-	} else if err := r.record(entry); err != nil {
-		return err
+	} else {
+		r.record(entry)
 	}
 	if entry.WakeAt.After(now) {
 		r.suspend(entry.WakeAt)
 	}
 
 	entry.Status, entry.FinishedAt = Completed, r.now()
+	r.record(entry)
 
-	return r.record(entry)
+	return nil
 }
 
 // WaitFor suspends the run until [Resume] delivers a value for token, then
@@ -721,8 +712,8 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 	}
 	if found {
 		entry.StartedAt, entry.WakeAt = recorded.StartedAt, recorded.WakeAt
-	} else if err := r.record(entry); err != nil {
-		return "", false, err
+	} else {
+		r.record(entry)
 	}
 
 	value, ok, err := r.store.Wait(r, r.id, r.lease, token, number)
@@ -730,21 +721,19 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 		return "", false, r.end(broken, fmt.Errorf("the workflow %s waits for the token `%s`, which the unfinished run %s owns: give each run its own token, such as one with the record's ID", r.workflow, token, owned.Owner))
 	}
 	if err != nil {
-		return "", false, r.storeError(err)
+		r.halt(err)
 	}
 	if !ok {
 		if entry.WakeAt.IsZero() || entry.WakeAt.After(r.now()) {
 			r.suspend(entry.WakeAt)
 		}
 		if err := r.store.StopWaiting(r, r.id, r.lease, token); err != nil {
-			return "", false, r.storeError(err)
+			r.halt(err)
 		}
 	}
 
 	entry.Status, entry.Output, entry.FinishedAt = Completed, value, r.now()
-	if err := r.record(entry); err != nil {
-		return "", false, err
-	}
+	r.record(entry)
 
 	return value, ok, nil
 }
@@ -877,18 +866,23 @@ func (r *Run) reach(kind Kind, name string) (Entry, bool, error) {
 	return entry, found, nil
 }
 
-// record saves an entry. It ends the advance when the store fails or the
+// record saves an entry, halting the goroutine when the store fails or the
 // advance lost its lease.
-func (r *Run) record(entry Entry) error {
+func (r *Run) record(entry Entry) {
+	if r.isLost() {
+		runtime.Goexit()
+	}
 	if err := r.store.Record(r, r.id, r.lease, entry); err != nil {
-		return r.storeError(err)
+		r.halt(err)
 	}
 
 	r.mu.Lock()
 	r.journal[entryKey{entry.Kind, entry.Name}] = entry
+	halted := r.ending != nil && (r.ending.kind == lost || r.ending.kind == storeFailed)
 	r.mu.Unlock()
-
-	return nil
+	if halted {
+		runtime.Goexit()
+	}
 }
 
 // suspend suspends the run until wakeAt, or until a resume when it's the
@@ -904,14 +898,16 @@ func (r *Run) suspend(wakeAt time.Time) {
 	runtime.Goexit()
 }
 
-// storeError ends the advance for an error from a store write: as lost when
-// the advance lost its lease, and as storeFailed otherwise.
-func (r *Run) storeError(err error) error {
+// halt records a lease loss or store error and ends the goroutine without
+// returning a synthetic error to Handle.
+func (r *Run) halt(err error) {
 	if errors.Is(err, ErrLeaseLost) {
-		return r.end(lost, ErrLeaseLost)
+		_ = r.end(lost, ErrLeaseLost)
+	} else {
+		_ = r.end(storeFailed, err)
 	}
 
-	return r.end(storeFailed, err)
+	runtime.Goexit()
 }
 
 // end ends the advance as kind says, unless it already ends, and returns

@@ -100,9 +100,11 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease 
 	defer cancelLease(nil)
 
 	run := newRun(runCtx, w, record, lease, entries, replacements)
-	stop := w.renewing(ctx, record.ID, lease, func() {
+	stop := w.renewing(ctx, record.ID, lease, func(cancelled bool) {
 		run.end(lost, ErrLeaseLost)
-		cancelLease(ErrLeaseLost)
+		if !cancelled {
+			cancelLease(ErrLeaseLost)
+		}
 	})
 	output, returned, handled := drive(run, d, input)
 	stop()
@@ -205,8 +207,9 @@ func drive(run *Run, d *definition, input reflect.Value) (output string, returne
 
 // renewing renews the run's lease until stop is called and waits for any
 // renewal in flight to finish before stop returns. When the store reports
-// [ErrLeaseLost], it invokes onLost and stops renewing.
-func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost func()) (stop func()) {
+// [ErrLeaseLost], it checks whether the run was cancelled, invokes onLost,
+// and stops renewing.
+func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost func(cancelled bool)) (stop func()) {
 	renewCtx, cancel := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	ticker := time.NewTicker(leaseDuration / 3)
@@ -223,7 +226,14 @@ func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost 
 					continue
 				}
 				if errors.Is(err, ErrLeaseLost) {
-					onLost()
+					record, found, findErr := w.store.Find(renewCtx, id)
+					if findErr != nil {
+						if renewCtx.Err() != nil {
+							return
+						}
+						report(ctx, fmt.Errorf("workflow: the status of the run %s couldn't be read after losing its lease: %w", id, findErr))
+					}
+					onLost(findErr == nil && found && record.Status == Cancelled)
 					return
 				}
 				if renewCtx.Err() != nil {

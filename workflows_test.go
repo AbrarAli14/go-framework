@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -1498,6 +1499,145 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 	if strings.Contains(string(written), "a workflow step failed and will be tried again") {
 		t.Fatalf("cancelled run logged a spurious retry warning:\n%s", written)
 	}
+}
+
+type encodeVideoFlow struct {
+	Key string `json:"key"`
+}
+
+func (e encodeVideoFlow) Handle(run *workflow.Run) error {
+	err := run.Do("encode", func(ctx context.Context) error {
+		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(90 * time.Second):
+		}
+		note(e.Key, "encoded")
+		return nil
+	})
+	note(e.Key, "after encode")
+	if err == nil {
+		return nil
+	}
+
+	return run.Do("publish", func(context.Context) error {
+		note(e.Key, "published")
+		return nil
+	})
+}
+
+func TestAStepRunningWhenItsRunIsCancelledFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := workflowClient(t, encodeVideoFlow{})
+		key := noteKey(t)
+
+		run := workflowtest.Start(client, encodeVideoFlow{Key: key})
+		run.AssertCancelled()
+		if got := strings.Join(noted(key), ","); got != "encoded" {
+			t.Fatalf("recorded steps = %q, want %q", got, "encoded")
+		}
+	})
+}
+
+type encodeParallelFlow struct {
+	Key string `json:"key"`
+}
+
+func (e encodeParallelFlow) Handle(run *workflow.Run) error {
+	thumb := run.Go("thumbnail", func(ctx context.Context) (string, error) {
+		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+		note(e.Key, "thumbnail")
+		return "ok", nil
+	})
+	encode := run.Go("encode", func(ctx context.Context) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(90 * time.Second):
+		}
+		note(e.Key, "encoded")
+		return "ok", nil
+	})
+	if _, err := thumb.Wait(); err != nil {
+		return err
+	}
+	if _, err := encode.Wait(); err != nil {
+		return err
+	}
+
+	return run.Do("publish", func(context.Context) error {
+		note(e.Key, "published")
+		return nil
+	})
+}
+
+func TestParallelStepsRunningWhenTheirRunIsCancelledAllFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := workflowClient(t, encodeParallelFlow{})
+		key := noteKey(t)
+
+		run := workflowtest.Start(client, encodeParallelFlow{Key: key})
+		run.AssertCancelled()
+		if got := strings.Join(noted(key), ","); got != "thumbnail,encoded" {
+			t.Fatalf("recorded steps = %q, want %q", got, "thumbnail,encoded")
+		}
+	})
+}
+
+type lostLeaseStore struct {
+	*workflow.MemoryStore
+}
+
+func (lostLeaseStore) Renew(context.Context, workflow.RunID, workflow.Lease, time.Duration) error {
+	return workflow.ErrLeaseLost
+}
+
+type waitForCancelFlow struct {
+	Key string `json:"key"`
+}
+
+func (w waitForCancelFlow) Handle(run *workflow.Run) error {
+	return run.Do("work", func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), workflow.ErrLeaseLost) {
+				note(w.Key, "cancelled-by-takeover")
+			}
+			return ctx.Err()
+		case <-time.After(90 * time.Second):
+			note(w.Key, "finished")
+			return nil
+		}
+	})
+}
+
+func TestAStaleAdvanceWhoseLeaseWasTakenOverCancelsStepAtRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			WorkflowStore: lostLeaseStore{workflow.NewMemoryStore()},
+			Workflows:     []any{waitForCancelFlow{}},
+		})
+		key := noteKey(t)
+
+		started := time.Now()
+		workflowtest.Start(client, waitForCancelFlow{Key: key})
+		if elapsed := time.Since(started); elapsed >= time.Minute {
+			t.Fatalf("stale step ran for %s, want cancellation at the 20s renewal tick", elapsed)
+		}
+		if got := strings.Join(noted(key), ","); got != "cancelled-by-takeover" {
+			t.Fatalf("recorded = %q, want %q", got, "cancelled-by-takeover")
+		}
+	})
 }
 
 type generatedTokenFlow struct{}
