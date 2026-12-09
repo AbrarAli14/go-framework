@@ -93,11 +93,12 @@ func (d *DB) Within(ctx context.Context) *DB {
 //	reporting := db.Connection(r, "reporting")
 //	totals, err := db.Table("sales").GroupBy("region").Get[RegionTotal](reporting)
 //
-// Models, [Transaction], and [From] all respect the selected connection.
-// Connection panics if ctx carries no application or if no connection with that
-// name is configured.
+// Models, [Transaction], and [From] all respect the selected connection. If ctx
+// is already inside a transaction on that connection, Connection keeps the
+// active transaction. Connection panics if ctx carries no application or if no
+// connection with that name is configured.
 func Connection(ctx context.Context, name string) context.Context {
-	return scope.Get[application](ctx, "db.Connection").Connection(name).Context(ctx)
+	return scope.Get[application](ctx, "db.Connection").Connection(name).Within(ctx).Context(ctx)
 }
 
 // Outside returns a copy of ctx bound to the underlying connection pool outside
