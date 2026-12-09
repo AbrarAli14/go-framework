@@ -460,8 +460,7 @@ func New(options Options) (*App, error) {
 			conn = db.Unavailable(dbErr)
 		}
 	}
-	baseConn := conn
-	connections, connectionsErr := openConnections(cfg, baseConn, logger, options.Drivers, options.QueryListener)
+	connections, connectionsErr := openConnections(cfg, conn, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
@@ -498,6 +497,7 @@ func New(options Options) (*App, error) {
 	})
 	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
+	baseConn := conn
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
 		if other == baseConn {
