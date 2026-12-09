@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -59,6 +60,11 @@ func (r *Request) buffer() ([]byte, error) {
 // peeked, allowing global middleware (such as [go.laravel.com/middleware.SpoofMethods])
 // to inspect the start of a body before routing applies route-specific limits.
 //
+// PeekBody waits for the bytes at most
+// [go.laravel.com/config.Server.BodyTimeout] in all (60 seconds by default), so
+// a client sending its body a byte at a time can't hold the request before
+// routing.
+//
 // If r.Body is nil, [http.NoBody], or n is not positive, PeekBody leaves
 // r.Body untouched and returns nil, nil.
 func (r *Request) PeekBody(n int) ([]byte, error) {
@@ -81,8 +87,10 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 // apply to the body's values first, keyed by dot path: a list's items are
 // 0, 1, and so on, and a single value is item 0. It
 // returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON,
-// and a 413 [*Error] if the body exceeds its [Limits] or its JSON keys add up
-// to more than ten times [Limits.Body].
+// a 408 [*Error] if the body stops arriving for
+// [go.laravel.com/config.Server.BodyTimeout], and a 413 [*Error] if the body
+// exceeds its [Limits] or its JSON keys add up to more than ten times
+// [Limits.Body].
 func (r *Request) JSON[T any]() (T, error) {
 	var dst T
 	err := r.JSONInto(&dst)
@@ -119,7 +127,6 @@ func bodyError(err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
-
 	return &Error{Status: http.StatusBadRequest, Message: "The request body could not be read.", Err: err}
 }
 
@@ -671,6 +678,14 @@ func (b *limitedBody) peek(n int) ([]byte, error) {
 	}
 
 	if want := n - len(b.peeked); want > 0 && b.peekErr == nil {
+		if conn, ok := b.body.(*connBody); ok && conn.timeout > 0 {
+			until := time.Now().Add(conn.timeout)
+			old := conn.waitUntil(until)
+			if !old.IsZero() && old.Before(until) {
+				conn.waitUntil(old)
+			}
+			defer conn.waitUntil(old)
+		}
 		more, err := io.ReadAll(io.LimitReader(b.body, int64(want)))
 		b.peeked = append(b.peeked, more...)
 		b.peekErr = err

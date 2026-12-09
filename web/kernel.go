@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -187,7 +188,13 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		res.Header[RequestIDHeader] = []string{r.ID()}
 	}
 
-	res.write(written, r)
+	if res.stream == nil {
+		written.end()
+	}
+	func() {
+		defer written.end()
+		res.write(written, r)
+	}()
 	status = cmp.Or(written.status, res.status())
 	spanStatus = status
 	// The visitor may also leave after the handler has returned, part way
@@ -195,7 +202,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	// when it notices, but a file sent with sendfile fails without telling
 	// it, so the writer notices too. Keep a 5xx status on the span so a
 	// server error isn't masked as a client disconnect.
-	if ctx := hr.Context(); written.left || ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
+	if ctx := hr.Context(); written.left || !written.owed && ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
 		status = statusClientClosed
 		if spanStatus < http.StatusInternalServerError {
 			spanStatus = statusClientClosed
@@ -210,6 +217,70 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	left   bool
+	body   *connBody
+	stream *connBody
+	duplex bool
+	reads  bool
+	owed   bool
+}
+
+func (w *statusWriter) begin() {
+	if w.body != nil && !w.duplex && w.body.unread() {
+		w.duplex = true
+		_ = http.NewResponseController(w.ResponseWriter).EnableFullDuplex()
+	}
+}
+
+// net/http only watches for client disconnects once the HTTP/1 body reaches EOF.
+func (w *statusWriter) settle() {
+	if w.body != nil && !w.reads && w.body.brief() {
+		w.end()
+	}
+}
+
+func (w *statusWriter) end() {
+	if w.stream != nil {
+		w.stream.release()
+		w.stream = nil
+	}
+	if w.body == nil {
+		return
+	}
+	w.body.finish()
+	if w.owed = w.body.owed(); w.owed {
+		w.Header().Set("Connection", "close")
+	}
+	w.body = nil
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.body = nil
+	}
+
+	return conn, rw, err
+}
+
+func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
+	if w.body != nil {
+		w.body.waitUntil(deadline)
+	}
+	if w.stream != nil {
+		w.stream.waitUntil(deadline)
+	}
+
+	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
+}
+
+func (w *statusWriter) EnableFullDuplex() error {
+	if err := http.NewResponseController(w.ResponseWriter).EnableFullDuplex(); err != nil {
+		return err
+	}
+	w.duplex = true
+	w.reads = true
+
+	return nil
 }
 
 // sent notes a write to the connection that failed.
@@ -223,6 +294,9 @@ func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 && status >= 200 {
 		w.status = status
 	}
+	if status >= 200 {
+		w.begin()
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -230,6 +304,7 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	w.begin()
 	n, err := w.ResponseWriter.Write(p)
 	w.sent(err)
 
@@ -241,6 +316,7 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	w.begin()
 	n, err := io.Copy(w.ResponseWriter, src)
 	w.sent(err)
 
@@ -250,6 +326,8 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 // FlushError flushes the underlying writer and reports any write error, so
 // [http.ResponseController.Flush] doesn't lose disconnect errors behind Flush.
 func (w *statusWriter) FlushError() error {
+	w.begin()
+	w.settle()
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if errors.Is(err, http.ErrNotSupported) {
 		return nil
@@ -285,6 +363,7 @@ type requestAlloc struct {
 	state   state
 	cleanup cleanup
 	limits  Limits
+	body    connBody
 	written statusWriter
 }
 
@@ -292,7 +371,23 @@ type requestAlloc struct {
 func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *statusWriter) {
 	cfg := k.config()
 	id := requestID(hr.Header)
-	ctx, cancel := context.WithCancel(hr.Context())
+	alloc := &requestAlloc{
+		limits: Limits{
+			Body:    2 << 20,
+			Uploads: 16 << 20,
+			Fields:  cfg.Server.MaxInputVars,
+			Files:   cfg.Server.MaxFileUploads,
+		},
+		written: statusWriter{ResponseWriter: w},
+	}
+	hasBody := hr.Body != nil && hr.Body != http.NoBody
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if hasBody && hr.ProtoMajor == 1 {
+		ctx, cancel = alloc.body.context(hr.Context())
+	} else {
+		ctx, cancel = context.WithCancel(hr.Context())
+	}
 	ctx = loghandler.WithRequestID(ctx, id)
 	if vals := hr.Header["Cloud-Request-Id"]; len(vals) > 0 && isReasonableID(vals[0]) {
 		ctx = cloud.WithRequestID(ctx, vals[0])
@@ -315,15 +410,6 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 		}
 	}
 
-	alloc := &requestAlloc{
-		limits: Limits{
-			Body:    2 << 20,
-			Uploads: 16 << 20,
-			Fields:  cfg.Server.MaxInputVars,
-			Files:   cfg.Server.MaxFileUploads,
-		},
-		written: statusWriter{ResponseWriter: w},
-	}
 	st := &alloc.state
 	st.kernel = k
 	st.id = id
@@ -336,7 +422,23 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	st.limits = &alloc.limits
 	st.pipeline = pipeline{cookies: cookies}
 
-	if hr.Body != nil && hr.Body != http.NoBody {
+	if hasBody {
+		body := &alloc.body
+		body.body = hr.Body
+		body.conn = http.NewResponseController(w)
+		body.timeout = cfg.Server.BodyTimeout
+		body.continues = strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue")
+		body.stream = hr.ProtoMajor > 1
+		body.left = hr.ContentLength
+		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {
+			alloc.body.until = time.Now().Add(server.ReadTimeout)
+		}
+		if hr.ProtoMajor == 1 {
+			alloc.written.body = &alloc.body
+		} else {
+			alloc.written.stream = &alloc.body
+		}
+		hr.Body = &alloc.body
 		hr.Body = newLimitedBody(hr, st.limits)
 	}
 
