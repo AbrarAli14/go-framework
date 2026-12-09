@@ -375,3 +375,102 @@ func TestTransformConfirmationScalesLinearlyUnderWildcardAndMismatchedPayloads(t
 		"note":               "hello",
 	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("email")
 }
+
+type customCode string
+
+type textRuleTransformForm struct {
+	Code       customCode                   `json:"code" transform:"uppercase"`
+	Tag        string                       `json:"tag" transform:"lowercase"`
+	Handle     *string                      `json:"handle" transform:"lowercase"`
+	OptionalID validation.Sometimes[string] `json:"optional_id" transform:"uppercase"`
+	Letters    string                       `json:"letters" transform:"uppercase"`
+	AlphaNum   string                       `json:"alpha_num" transform:"lowercase"`
+	Slug       string                       `json:"slug" transform:"lowercase"`
+	Pin        string                       `json:"pin" transform:"lowercase"`
+	Color      string                       `json:"color" transform:"lowercase"`
+	Tags       []string                     `json:"tags" transform:"uppercase"`
+}
+
+func (f *textRuleTransformForm) Rules() validation.Rules {
+	numberTextMatchesString := rule.Func(func(_ context.Context, field validation.Field) error {
+		if field.NumberText() != field.String() {
+			return field.Fail("NumberText returned raw untransformed input.")
+		}
+		return nil
+	})
+
+	return validation.For(f,
+		rule.Field(&f.Code, rule.StartsWith("VIP-"), rule.DoesntStartWith("vip-"), rule.Regex(`^[A-Z0-9-]+$`), rule.NotRegex(`[a-z]`), numberTextMatchesString),
+		rule.Field(&f.Tag, rule.EndsWith("-ok"), rule.DoesntEndWith("-OK"), rule.Regex(`^[a-z-]+$`)),
+		rule.Field(&f.Handle, rule.StartsWith("user_"), rule.Regex(`^[a-z_]+$`)),
+		rule.Field(&f.OptionalID, rule.ULID),
+		rule.Field(&f.Letters, rule.Alpha, rule.Regex(`^[A-Z]+$`)),
+		rule.Field(&f.AlphaNum, rule.AlphaNum, rule.Regex(`^[a-z0-9]+$`)),
+		rule.Field(&f.Slug, rule.AlphaDash, rule.Regex(`^[a-z0-9_-]+$`)),
+		rule.Field(&f.Pin, rule.Digits(4), rule.DigitsBetween(4, 6), rule.MinDigits(4), rule.MaxDigits(6)),
+		rule.Field(&f.Color, rule.HexColor, rule.Regex(`^#[0-9a-f]{6}$`)),
+		rule.Field(&f.Tags, rule.Each(rule.StartsWith("VIP-"), numberTextMatchesString)),
+	)
+}
+
+type rejectRawTransformForm struct {
+	Code customCode `json:"code" transform:"uppercase"`
+}
+
+func (f *rejectRawTransformForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.StartsWith("vip-")),
+	)
+}
+
+func TestTransformRunsBeforeTextRules(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[textRuleTransformForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{
+			"code":        form.Code,
+			"tag":         form.Tag,
+			"handle":      *form.Handle,
+			"optional_id": form.OptionalID.Value,
+			"letters":     form.Letters,
+			"alpha_num":   form.AlphaNum,
+			"slug":        form.Slug,
+			"pin":         form.Pin,
+			"color":       form.Color,
+			"tags":        form.Tags,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"code":        "vip-42",
+		"tag":         "PROD-OK",
+		"handle":      "USER_TAYLOR",
+		"optional_id": "01arzd3nd04t4rr6vwjnp32dxv",
+		"letters":     "Laravel",
+		"alpha_num":   "Go2026",
+		"slug":        "Go_Lang-2",
+		"pin":         "1234",
+		"color":       "#FF00AA",
+		"tags":        []string{"vip-1", "vip-2"},
+	}).AssertOK().AssertJSON(map[string]any{
+		"code":        "VIP-42",
+		"tag":         "prod-ok",
+		"handle":      "user_taylor",
+		"optional_id": "01ARZD3ND04T4RR6VWJNP32DXV",
+		"letters":     "LARAVEL",
+		"alpha_num":   "go2026",
+		"slug":        "go_lang-2",
+		"pin":         "1234",
+		"color":       "#ff00aa",
+		"tags":        []string{"VIP-1", "VIP-2"},
+	})
+
+	// Uppercase transform converts lowercase input so matching against raw lowercase prefixes fails.
+	validateClient[rejectRawTransformForm](t).
+		PostJSON("/", map[string]any{"code": "vip-42"}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("code")
+}
