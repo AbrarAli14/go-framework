@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -188,16 +187,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		res.Header[RequestIDHeader] = []string{r.ID()}
 	}
 
-	// A handler that returned its response is done with the body. One that
-	// writes the response itself may still read it.
-	if res.stream == nil {
-		written.end()
-	}
-	func() {
-		// A handler that panics as it writes is done with the body too.
-		defer written.end()
-		res.write(written, r)
-	}()
+	res.write(written, r)
 	status = cmp.Or(written.status, res.status())
 	spanStatus = status
 	// The visitor may also leave after the handler has returned, part way
@@ -205,9 +195,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	// when it notices, but a file sent with sendfile fails without telling
 	// it, so the writer notices too. Keep a 5xx status on the span so a
 	// server error isn't masked as a client disconnect.
-	// Giving up on a body the client still owed ends the request's context
-	// too, with the client still there to get the response.
-	if ctx := hr.Context(); written.left || !written.owed && ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
+	if ctx := hr.Context(); written.left || ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
 		status = statusClientClosed
 		if spanStatus < http.StatusInternalServerError {
 			spanStatus = statusClientClosed
@@ -222,82 +210,6 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	left   bool
-	// body is an HTTP/1 request's body, which is read no further once the
-	// handler is done with it.
-	body *connBody
-	// duplex reports whether the handler reads the body while it writes the
-	// response, so the body ends only once the handler returns.
-	duplex bool
-	// closes reports whether the connection closes after the response,
-	// because the handler began writing it with some of the body unread.
-	closes bool
-	// owed reports whether the client still owed some of the body when the
-	// server stopped reading it.
-	owed bool
-}
-
-// begin stops reading the request's body as the response begins. An HTTP/1
-// server sends no response until it has read what's left of the body, which
-// a client may never send.
-//
-// A handler writing the response itself may still read the body, so its
-// connection closes after the response instead, which makes the server answer
-// without that read.
-func (w *statusWriter) begin() {
-	if w.body != nil && !w.duplex && !w.closes && w.body.unread() {
-		w.closes = true
-		w.Header().Set("Connection", "close")
-	}
-}
-
-// end stops reading the request's body once the handler is done with it.
-func (w *statusWriter) end() {
-	if w.body == nil {
-		return
-	}
-	if w.closes {
-		w.body.giveUp()
-	} else {
-		w.body.finish()
-	}
-	// Closing the connection after the response keeps the server from
-	// reading the rest of the body before it answers.
-	if w.owed = w.body.unread(); w.owed {
-		w.Header().Set("Connection", "close")
-	}
-	w.body = nil
-}
-
-// Hijack hands the connection to a standard handler, which reads the rest of
-// the request from it.
-func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err == nil {
-		w.body = nil
-	}
-
-	return conn, rw, err
-}
-
-// SetReadDeadline keeps a standard handler's own deadline for reading the
-// request, as [http.ResponseController.SetReadDeadline] sets it.
-func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
-	if w.body != nil {
-		w.body.waitUntil(deadline)
-	}
-
-	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
-}
-
-// EnableFullDuplex lets a standard handler read the request's body while it
-// writes the response, as [http.ResponseController.EnableFullDuplex] does.
-func (w *statusWriter) EnableFullDuplex() error {
-	if err := http.NewResponseController(w.ResponseWriter).EnableFullDuplex(); err != nil {
-		return err
-	}
-	w.duplex = true
-
-	return nil
 }
 
 // sent notes a write to the connection that failed.
@@ -311,10 +223,6 @@ func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 && status >= 200 {
 		w.status = status
 	}
-	// An informational response, such as 103 Early Hints, isn't the answer.
-	if status >= 200 {
-		w.begin()
-	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -322,7 +230,6 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	w.begin()
 	n, err := w.ResponseWriter.Write(p)
 	w.sent(err)
 
@@ -334,7 +241,6 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	w.begin()
 	n, err := io.Copy(w.ResponseWriter, src)
 	w.sent(err)
 
@@ -344,7 +250,6 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 // FlushError flushes the underlying writer and reports any write error, so
 // [http.ResponseController.Flush] doesn't lose disconnect errors behind Flush.
 func (w *statusWriter) FlushError() error {
-	w.begin()
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if errors.Is(err, http.ErrNotSupported) {
 		return nil
@@ -380,7 +285,6 @@ type requestAlloc struct {
 	state   state
 	cleanup cleanup
 	limits  Limits
-	body    connBody
 	written statusWriter
 }
 
@@ -433,20 +337,6 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	st.pipeline = pipeline{cookies: cookies}
 
 	if hr.Body != nil && hr.Body != http.NoBody {
-		alloc.body = connBody{
-			body:      hr.Body,
-			conn:      http.NewResponseController(w),
-			timeout:   cfg.Server.BodyTimeout,
-			continues: strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue"),
-		}
-		// A server that bounds reading the whole request keeps that bound.
-		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {
-			alloc.body.until = time.Now().Add(server.ReadTimeout)
-		}
-		if hr.ProtoMajor == 1 {
-			alloc.written.body = &alloc.body
-		}
-		hr.Body = &alloc.body
 		hr.Body = newLimitedBody(hr, st.limits)
 	}
 

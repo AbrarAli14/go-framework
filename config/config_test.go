@@ -35,7 +35,6 @@ func TestDefault(t *testing.T) {
 			MaxFileUploads:  20,
 			MaxInputVars:    1000,
 			MaxConnections:  8192,
-			BodyTimeout:     30 * time.Second,
 		},
 		Session: config.Session{
 			Driver:   "cookie",
@@ -149,7 +148,6 @@ func TestFromEnv(t *testing.T) {
 		"SERVER_MAX_FILE_UPLOADS":      "3",
 		"SERVER_MAX_INPUT_VARS":        "50",
 		"SERVER_MAX_CONNECTIONS":       "2048",
-		"SERVER_BODY_TIMEOUT":          "45",
 		"SESSION_DRIVER":               "File",
 		"SESSION_CONNECTION":           "sessions",
 		"SESSION_TABLE":                "web_sessions",
@@ -280,7 +278,6 @@ func TestFromEnv(t *testing.T) {
 			MaxFileUploads:  3,
 			MaxInputVars:    50,
 			MaxConnections:  2048,
-			BodyTimeout:     45 * time.Second,
 		},
 		Session: config.Session{
 			Driver:        "file",
