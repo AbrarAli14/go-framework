@@ -130,7 +130,9 @@ type App struct {
 	// Relative paths such as public and storage resolve against it.
 	BasePath string
 	// Cloud reports whether the application runs on Laravel Cloud, read from
-	// LARAVEL_CLOUD. When true, the application trusts Laravel Cloud's proxies.
+	// LARAVEL_CLOUD. When true, the application trusts Laravel Cloud's proxies
+	// and, unless [go.laravel.com/middleware.TrustHosts] lists hosts, every host
+	// that Laravel Cloud routes to it.
 	Cloud bool
 }
 

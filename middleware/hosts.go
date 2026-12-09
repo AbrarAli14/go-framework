@@ -19,15 +19,21 @@ import (
 type TrustHosts struct {
 	// Hosts lists trusted host patterns: "example.com" matches that exact
 	// host, "*.example.com" matches any subdomain, and "*" matches every host.
-	// When empty, TrustHosts trusts the host in APP_URL and its subdomains.
+	// When empty, TrustHosts trusts the host in APP_URL and its subdomains. On
+	// Laravel Cloud, it also trusts every host that Laravel Cloud routes to the
+	// application, but not a host from X-Forwarded-Host.
 	Hosts []string
 }
 
-// Handle checks r's Host header against m.Hosts in non-local, non-testing
-// environments and aborts with 400 Bad Request if untrusted.
+// Handle aborts with 400 Bad Request when r's host isn't trusted.
 func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 	cfg := config.From(r)
 	if cfg.App.Env == config.Local || cfg.App.Env == config.Testing {
+		return next(r)
+	}
+	// Laravel Cloud routes only the environment's own domains here, but the
+	// visitor may still forge X-Forwarded-Host.
+	if cfg.App.Cloud && len(m.Hosts) == 0 && r.Header.Get("X-Forwarded-Host") == "" {
 		return next(r)
 	}
 
