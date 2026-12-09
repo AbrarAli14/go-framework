@@ -325,11 +325,14 @@ func stringValue(value any) (string, bool) {
 
 // textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
+	if text, ok := stringValue(f.Value); ok {
+		return text, true
+	}
 	if f.Value == nil {
 		return "", false
 	}
 	switch v := f.Value.(type) {
-	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int:
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int:
 		return f.NumberText(), true
 	case *big.Int:
 		if v != nil {
@@ -337,8 +340,7 @@ func textOf(f validation.Field) (string, bool) {
 		}
 		return "", false
 	}
-	rv := reflect.ValueOf(f.Value)
-	if rv.Kind() == reflect.String || rv.CanInt() || rv.CanUint() || rv.CanFloat() {
+	if rv := reflect.ValueOf(f.Value); rv.CanInt() || rv.CanUint() || rv.CanFloat() {
 		return f.NumberText(), true
 	}
 
