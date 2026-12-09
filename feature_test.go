@@ -735,6 +735,9 @@ func (u authFlagUsers) Find(_ context.Context, id string) (*authFlagUser, error)
 func (u authFlagUsers) FindForLogin(_ context.Context, _ string) (*authFlagUser, error) {
 	return nil, nil
 }
+func (u authFlagUsers) FindByEmail(_ context.Context, _ string) (*authFlagUser, error) {
+	return nil, nil
+}
 func (u authFlagUsers) UpdatePassword(_ context.Context, _ *authFlagUser, _ string) error { return nil }
 func (u authFlagUsers) UpdateRememberToken(_ context.Context, _ *authFlagUser, _ string) error {
 	return nil
