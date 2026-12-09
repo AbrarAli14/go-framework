@@ -52,12 +52,12 @@ type advanced struct {
 // Advance is used by workflowtest to drive runs synchronously in tests. It
 // returns an error only if the backing [Store] fails.
 func (w *Workflows) Advance(ctx context.Context, id RunID, replacements map[string]string) error {
-	_, err := w.advance(ctx, id, replacements)
+	_, err := w.advance(ctx, id, time.Time{}, replacements)
 
 	return err
 }
 
-func (w *Workflows) advance(ctx context.Context, id RunID, replacements map[string]string) (result advanced, err error) {
+func (w *Workflows) advance(ctx context.Context, id RunID, scheduledFor time.Time, replacements map[string]string) (result advanced, err error) {
 	claim, err := w.store.Claim(ctx, id, leaseDuration)
 	if err != nil {
 		return advanced{}, err
@@ -83,10 +83,10 @@ func (w *Workflows) advance(ctx context.Context, id RunID, replacements map[stri
 		defer func() { telemetry.End(span, cmp.Or(err, result.failure)) }()
 	}
 
-	return w.advanceClaimed(ctx, record, claim.Lease, claim.Entries, replacements)
+	return w.advanceClaimed(ctx, record, claim.Lease, claim.Entries, scheduledFor, replacements)
 }
 
-func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease Lease, entries []Entry, replacements map[string]string) (advanced, error) {
+func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease Lease, entries []Entry, scheduledFor time.Time, replacements map[string]string) (advanced, error) {
 	d, ok := w.byName[record.Workflow]
 	if !ok {
 		return w.fail(ctx, record, lease, nil, fmt.Errorf("the workflow %s isn't one the application knows: add a value of its type to laravel.Options.Workflows", record.Workflow))
@@ -137,9 +137,10 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease 
 		if err := w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: wakeAt}, now); err != nil {
 			return advanced{}, unlessLost(err)
 		}
-		// A wake-up is already queued when an earlier advance suspended
-		// until the same time.
-		if record.WakeAt.Equal(wakeAt) && record.WakeAt.After(now) {
+		// A wake-up is already queued when an earlier advance suspended until the
+		// same time, unless this job is that wake-up arriving early (Before
+		// accounts for stores truncating wakeAt to TimePrecision).
+		if record.WakeAt.Equal(wakeAt) && record.WakeAt.After(now) && scheduledFor.Before(wakeAt) {
 			return advanced{}, nil
 		}
 
@@ -325,6 +326,10 @@ func (w *Workflows) Recover(ctx context.Context) (int, error) {
 // has passed. A connection that runs jobs as they're dispatched can't delay
 // one, so a later advance waits for a test or workflow:recover.
 func (w *Workflows) schedule(ctx context.Context, id RunID, connection, queueName string, at time.Time) error {
+	return w.enqueue(ctx, id, connection, queueName, at, at)
+}
+
+func (w *Workflows) enqueue(ctx context.Context, id RunID, connection, queueName string, at, wakeAt time.Time) error {
 	now := scope.Now(ctx)
 	due := at.After(now)
 	if due && !queue.From(ctx).Delays(connection) {
@@ -334,15 +339,15 @@ func (w *Workflows) schedule(ctx context.Context, id RunID, connection, queueNam
 	if due {
 		q = q.Delay(at.Sub(now))
 	}
-	_, err := q.Dispatch(ctx, advanceJob{RunID: id})
+	_, err := q.Dispatch(ctx, advanceJob{RunID: id, WakeAt: wakeAt})
 
 	return err
 }
 
 // wake advances the run once, as a queued job does, and queues its next
 // wake-up.
-func (w *Workflows) wake(ctx context.Context, id RunID) error {
-	result, err := w.advance(ctx, id, nil)
+func (w *Workflows) wake(ctx context.Context, id RunID, scheduledFor time.Time) error {
+	result, err := w.advance(ctx, id, scheduledFor, nil)
 	if err != nil {
 		return err
 	}
@@ -352,7 +357,7 @@ func (w *Workflows) wake(ctx context.Context, id RunID) error {
 		if err != nil || !found {
 			return err
 		}
-		return w.schedule(ctx, id, record.Connection, record.Queue, scope.Now(ctx).Add(heldRetry))
+		return w.enqueue(ctx, id, record.Connection, record.Queue, scope.Now(ctx).Add(heldRetry), scheduledFor)
 	case !result.wakeAt.IsZero():
 		return w.schedule(ctx, id, result.record.Connection, result.record.Queue, result.wakeAt)
 	}
@@ -364,7 +369,8 @@ func (w *Workflows) wake(ctx context.Context, id RunID) error {
 
 // advanceJob is the queued job that advances a run once.
 type advanceJob struct {
-	RunID RunID `json:"run_id"`
+	RunID  RunID     `json:"run_id"`
+	WakeAt time.Time `json:"wake_at,omitzero"`
 }
 
 func (advanceJob) JobName() string { return "laravel.workflow.advance" }
@@ -376,7 +382,7 @@ func (advanceJob) JobOptions() queue.Options {
 }
 
 func (j advanceJob) Handle(ctx context.Context) error {
-	return from(ctx, "the workflow advance job").wake(ctx, j.RunID)
+	return from(ctx, "the workflow advance job").wake(ctx, j.RunID, j.WakeAt)
 }
 
 type storedContext struct {

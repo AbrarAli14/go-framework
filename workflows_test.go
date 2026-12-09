@@ -1525,3 +1525,167 @@ func TestRunNewTokenGeneratesDeterministicTokens(t *testing.T) {
 		t.Fatalf("Find = (%+v, %v, %v), want completed with approved", info, found, err)
 	}
 }
+
+type waitThenSleepFlow struct {
+	Token string `json:"token"`
+}
+
+func (f waitThenSleepFlow) Handle(run *workflow.Run) error {
+	if _, _, err := run.WaitWithin(workflow.Token[string](f.Token), time.Hour); err != nil {
+		return err
+	}
+
+	return run.Sleep(2*time.Hour, workflow.Named("later"))
+}
+
+func TestAnEarlyWakeUpReschedulesInsteadOfHangingTheRun(t *testing.T) {
+	base := time.Date(2026, 12, 7, 12, 0, 0, 800_123_456, time.UTC)
+
+	t.Run("early delivery with sub-microsecond truncation", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, checkoutFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			id, err := workflow.Start(ctx, checkoutFlow{Key: noteKey(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after first advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			early := info.WakeAt.Add(-500 * time.Millisecond)
+			if _, err := db.Table("apptest_jobs").On(conn).Update(ctx, db.Values{"available_at": early}); err != nil {
+				t.Fatal(err)
+			}
+			client.TravelTo(early)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after early wake-up = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(info.WakeAt)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+
+	t.Run("stale earlier wake-up does not duplicate current wake-up", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, waitThenSleepFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			tokenName := noteKey(t)
+			id, err := workflow.Start(ctx, waitThenSleepFlow{Token: tokenName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after wait start = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(base.Add(time.Minute))
+			if resumed, err := workflow.Resume(ctx, workflow.Token[string](tokenName), "ok"); err != nil || resumed != workflow.ResumeDelivered {
+				t.Fatalf("Resume = (%v, %v), want (%v, nil)", resumed, err, workflow.ResumeDelivered)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after resume advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 2)
+
+			client.TravelTo(base.Add(time.Hour))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after stale wake-up = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(base.Add(2*time.Hour + time.Minute))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at sleep wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+
+	t.Run("held retry preserves wake_at on early wake-up", func(t *testing.T) {
+		eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+			useQueueTables(t, cfg, conn)
+			client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, checkoutFlow{}))
+			ctx := client.Context()
+			client.TravelTo(base)
+
+			id, err := workflow.Start(ctx, checkoutFlow{Key: noteKey(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ := workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after first advance = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			if _, err := db.Table("apptest_workflow_runs").On(conn).Where("id", "=", string(id)).Update(ctx, db.Values{
+				"status":       string(workflow.Running),
+				"leased_until": time.Now().Add(time.Hour),
+				"lease_token":  "other",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			early := info.WakeAt.Add(-20 * time.Second)
+			if _, err := db.Table("apptest_jobs").On(conn).Update(ctx, db.Values{"available_at": early}); err != nil {
+				t.Fatal(err)
+			}
+			client.TravelTo(early)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+			if _, err := db.Table("apptest_workflow_runs").On(conn).Where("id", "=", string(id)).Update(ctx, db.Values{
+				"status":       string(workflow.Waiting),
+				"leased_until": nil,
+				"lease_token":  nil,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			client.TravelTo(early.Add(10 * time.Second))
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Waiting {
+				t.Fatalf("status after held retry = %s, want waiting", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 1)
+
+			client.TravelTo(info.WakeAt)
+			client.Command("queue:work --stop-when-empty").AssertSuccessful()
+			info, _, _ = workflow.Find(ctx, id)
+			if info.Status != workflow.Completed {
+				t.Fatalf("status at wake time = %s, want completed", info.Status)
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+		})
+	})
+}

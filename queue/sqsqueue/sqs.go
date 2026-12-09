@@ -292,9 +292,8 @@ func (d *Driver) message(ctx context.Context, url string, e envelope, delay time
 	if fifo && secs > 0 {
 		return message{}, fmt.Errorf("sqsqueue: the SQS FIFO queue %s can't delay jobs, since a delayed job would hold up every job behind it in its group: dispatch delayed jobs to a standard queue", url)
 	}
-	e.AvailableAt = 0
-	if secs > seconds(maxDelay) {
-		e.AvailableAt = time.Now().Unix() + secs
+	if secs > seconds(maxDelay) && e.AvailableAt == 0 {
+		e.AvailableAt = availableAt(time.Now(), delay)
 	}
 	body, err := json.Marshal(e)
 	if err != nil {
@@ -348,8 +347,8 @@ type opened struct {
 
 func (d *Driver) open(ctx context.Context, body string, received int) (opened, error) {
 	e := read(body)
-	if now := time.Now().Unix(); e.AvailableAt > now {
-		return opened{early: &e, wait: time.Duration(e.AvailableAt-now) * time.Second}, nil
+	if wait := remainingWait(time.Now(), e.AvailableAt); wait > 0 {
+		return opened{early: &e, wait: wait}, nil
 	}
 	payload := *e.Payload
 	if e.Cached {
@@ -521,6 +520,25 @@ func read(body string) envelope {
 // seconds rounds d up to whole seconds, so a job never runs early.
 func seconds(d time.Duration) int64 {
 	return int64((max(d, 0) + time.Second - 1) / time.Second)
+}
+
+// availableAt rounds now.Add(delay) up to whole Unix seconds so multi-hop
+// delays never become available early.
+func availableAt(now time.Time, delay time.Duration) int64 {
+	due := now.Add(delay)
+	if due.Nanosecond() > 0 {
+		return due.Unix() + 1
+	}
+
+	return due.Unix()
+}
+
+func remainingWait(now time.Time, available int64) time.Duration {
+	if available <= 0 {
+		return 0
+	}
+
+	return max(time.Unix(available, 0).Sub(now), 0)
 }
 
 // An apiError is an error SQS answered with.
