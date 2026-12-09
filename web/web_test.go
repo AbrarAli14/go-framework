@@ -1090,6 +1090,38 @@ func TestTransformCleansQueryAndBodySeparately(t *testing.T) {
 		AssertJSON(map[string]any{"q": "shoes", "names": []string{"a", "b"}, "password": " secret "})
 }
 
+func TestAStandardHandlerKeepsTheImplicitContentLength(t *testing.T) {
+	router := routing.New()
+	router.Handle("/hello", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "hello world\n")
+	}))
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := kernel(handler)
+	server := httptest.NewServer(k)
+	defer server.Close()
+
+	// The route runs within its default timeout, so its streamed response
+	// must still let net/http count a short body, for GET and for HEAD.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		request, err := http.NewRequest(method, server.URL+"/hello", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := res.Header.Get("Content-Length"); got != "12" || len(res.TransferEncoding) > 0 {
+			t.Errorf("%s: Content-Length %q and Transfer-Encoding %v, want 12 and none", method, got, res.TransferEncoding)
+		}
+	}
+}
+
 func TestATransformAddedWithinATimeoutKeepsTheEarlierTransforms(t *testing.T) {
 	type params struct {
 		Email string `json:"email"`
