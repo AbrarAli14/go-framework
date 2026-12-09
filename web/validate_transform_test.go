@@ -388,11 +388,19 @@ type textRuleTransformForm struct {
 	Slug       string                       `json:"slug" transform:"lowercase"`
 	Pin        string                       `json:"pin" transform:"lowercase"`
 	Color      string                       `json:"color" transform:"lowercase"`
+	Tags       []string                     `json:"tags" transform:"uppercase"`
 }
 
 func (f *textRuleTransformForm) Rules() validation.Rules {
+	numberTextMatchesString := rule.Func(func(_ context.Context, field validation.Field) error {
+		if field.NumberText() != field.String() {
+			return field.Fail("NumberText returned raw untransformed input.")
+		}
+		return nil
+	})
+
 	return validation.For(f,
-		rule.Field(&f.Code, rule.StartsWith("VIP-"), rule.DoesntStartWith("vip-"), rule.Regex(`^[A-Z0-9-]+$`), rule.NotRegex(`[a-z]`)),
+		rule.Field(&f.Code, rule.StartsWith("VIP-"), rule.DoesntStartWith("vip-"), rule.Regex(`^[A-Z0-9-]+$`), rule.NotRegex(`[a-z]`), numberTextMatchesString),
 		rule.Field(&f.Tag, rule.EndsWith("-ok"), rule.DoesntEndWith("-OK"), rule.Regex(`^[a-z-]+$`)),
 		rule.Field(&f.Handle, rule.StartsWith("user_"), rule.Regex(`^[a-z_]+$`)),
 		rule.Field(&f.OptionalID, rule.ULID),
@@ -401,6 +409,7 @@ func (f *textRuleTransformForm) Rules() validation.Rules {
 		rule.Field(&f.Slug, rule.AlphaDash, rule.Regex(`^[a-z0-9_-]+$`)),
 		rule.Field(&f.Pin, rule.Digits(4), rule.DigitsBetween(4, 6), rule.MinDigits(4), rule.MaxDigits(6)),
 		rule.Field(&f.Color, rule.HexColor, rule.Regex(`^#[0-9a-f]{6}$`)),
+		rule.Field(&f.Tags, rule.Each(rule.StartsWith("VIP-"), numberTextMatchesString)),
 	)
 }
 
@@ -431,6 +440,7 @@ func TestTransformRunsBeforeTextRules(t *testing.T) {
 			"slug":        form.Slug,
 			"pin":         form.Pin,
 			"color":       form.Color,
+			"tags":        form.Tags,
 		})
 	}).WithHeader("Accept", "application/json")
 
@@ -444,6 +454,7 @@ func TestTransformRunsBeforeTextRules(t *testing.T) {
 		"slug":        "Go_Lang-2",
 		"pin":         "1234",
 		"color":       "#FF00AA",
+		"tags":        []string{"vip-1", "vip-2"},
 	}).AssertOK().AssertJSON(map[string]any{
 		"code":        "VIP-42",
 		"tag":         "prod-ok",
@@ -454,6 +465,7 @@ func TestTransformRunsBeforeTextRules(t *testing.T) {
 		"slug":        "go_lang-2",
 		"pin":         "1234",
 		"color":       "#ff00aa",
+		"tags":        []string{"VIP-1", "VIP-2"},
 	})
 
 	// Uppercase transform converts lowercase input so matching against raw lowercase prefixes fails.

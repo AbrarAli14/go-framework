@@ -266,7 +266,7 @@ func (f Field) String() string {
 // NumberText returns the original spelling of a submitted number when
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
-	if f.run != nil && f.Present {
+	if f.run != nil && f.Present && f.Kind() == Number {
 		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
 		}
