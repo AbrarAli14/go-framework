@@ -197,9 +197,14 @@ func usersOf[U Authenticatable](ctx context.Context, username string) Users[U] {
 }
 
 // accountsOf returns the accounts that password resets and email
-// verification use: the application's Users (or ModelUsers keyed by email),
-// with the application's keys and hasher.
+// verification use: those of the request's auth.Session, or else the
+// application's Users with its keys and hasher, on routes that auth.Via
+// authenticates or that have no authentication.
 func accountsOf[U Authenticatable](r *web.Request) (accounts[U], error) {
+	if g, ok := authguard.Find(r).(*guard[U]); ok && g.session != nil {
+		return g.accounts, nil
+	}
+
 	return newAccounts[U](r, "email")
 }
 

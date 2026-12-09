@@ -162,6 +162,10 @@ func (Users) FindForLogin(ctx context.Context, email string) (*User, error) {
 
 	return auth.Found(&user, err)
 }
+
+func (u Users) FindByEmail(ctx context.Context, email string) (*User, error) {
+	return u.FindForLogin(ctx, email)
+}
 ```
 
 Then register the type in `bootstrap/app.go` with your user type as the type parameter:

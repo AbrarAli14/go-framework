@@ -716,6 +716,10 @@ func (u activeUsers) FindForLogin(ctx context.Context, login string) (*User, err
 	return active(u.ModelUsers.FindForLogin(ctx, login))
 }
 
+func (u activeUsers) FindByEmail(ctx context.Context, email string) (*User, error) {
+	return active(u.ModelUsers.FindByEmail(ctx, email))
+}
+
 func active(user *User, err error) (*User, error) {
 	if user != nil && user.Name == "Suspended" {
 		return nil, nil
@@ -1116,126 +1120,139 @@ func (u usernameUser) MailAddress() mail.Address {
 }
 
 func TestPasswordResetUsesEmailWhenSessionLoginsUseUsername(t *testing.T) {
-	cfg := laraveltest.Config()
-	cfg.Database.URL = "sqlite::memory:"
-	cfg.Hashing.Rounds = hash.MinRounds
-
-	app := laravel.Options{
-		Config:  cfg,
-		Drivers: []db.Driver{sqlite.Driver},
-		Migrations: []db.Migration{{
-			Name: "0001_create_username_users_table",
-			Run: func(ctx context.Context) error {
-				return db.From(ctx).Schema().Create(ctx, "username_users", func(table *db.Blueprint) {
-					table.ID()
-					table.String("username").Unique()
-					table.String("email").Unique()
-					table.String("password")
-					table.RememberToken()
-				})
-			},
-		}},
-		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Web.Append(auth.Session[usernameUser]{Username: "username"})
-		},
-		Routes: laravel.Routes{
-			Web: func(route *routing.Router, _ *config.Config) {
-				route.Post("/login", func(r *web.Request) *web.Response {
-					var body struct {
-						Username string `json:"username"`
-						Password string `json:"password"`
-					}
-					if err := r.BindInto(&body); err != nil {
-						return web.Fail(err)
-					}
-					if err := auth.Attempt(r, body.Username, body.Password, false); err != nil {
-						return web.Fail(err)
-					}
-					return web.Text("signed in")
-				})
-				route.Post("/forgot-password", func(r *web.Request) *web.Response {
-					var body struct {
-						Email string `json:"email"`
-					}
-					if err := r.BindInto(&body); err != nil {
-						return web.Fail(err)
-					}
-					if err := auth.SendResetLink[usernameUser](r, body.Email); err != nil {
-						return web.Fail(err)
-					}
-					return web.Text("sent")
-				})
-				route.Get("/reset-password/check", func(r *web.Request) *web.Response {
-					user, err := auth.ValidateResetToken[usernameUser](r, r.URL.Query().Get("email"), r.URL.Query().Get("token"))
-					if err != nil {
-						return web.Fail(err)
-					}
-					if user == nil {
-						return web.Text("invalid").WithStatus(http.StatusUnprocessableEntity)
-					}
-					return web.Text("valid")
-				})
-				route.Get("/reset-password/{token}", func(*web.Request) *web.Response {
-					return web.Text("reset")
-				}).Name("password.reset")
-				route.Post("/reset-password", func(r *web.Request) *web.Response {
-					var body struct {
-						Email    string `json:"email"`
-						Token    string `json:"token"`
-						Password string `json:"password"`
-					}
-					if err := r.BindInto(&body); err != nil {
-						return web.Fail(err)
-					}
-					user, err := auth.ResetPassword[usernameUser](r, body.Email, body.Token, body.Password)
-					if err != nil {
-						return web.Fail(err)
-					}
-					return web.Text("reset " + user.Username)
-				})
-			},
-		},
+	cases := []struct {
+		name  string
+		users []laravel.UserProvider
+	}{
+		{name: "session username"},
+		{name: "registered ModelUsers", users: []laravel.UserProvider{laravel.Users[usernameUser](auth.ModelUsers[usernameUser]{Username: "username"})}},
 	}
 
-	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
-	fake := mailtest.New(client)
-	hashed, err := hash.Hasher{Rounds: hash.MinRounds}.Make("secret")
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := laraveltest.Config()
+			cfg.Database.URL = "sqlite::memory:"
+			cfg.Hashing.Rounds = hash.MinRounds
+
+			app := laravel.Options{
+				Config:  cfg,
+				Drivers: []db.Driver{sqlite.Driver},
+				Users:   tc.users,
+				Migrations: []db.Migration{{
+					Name: "0001_create_username_users_table",
+					Run: func(ctx context.Context) error {
+						return db.From(ctx).Schema().Create(ctx, "username_users", func(table *db.Blueprint) {
+							table.ID()
+							table.String("username").Unique()
+							table.String("email").Unique()
+							table.String("password")
+							table.RememberToken()
+						})
+					},
+				}},
+				Middleware: func(m *laravel.Middleware, _ *config.Config) {
+					m.Web.Append(auth.Session[usernameUser]{Username: "username"})
+				},
+				Routes: laravel.Routes{
+					Web: func(route *routing.Router, _ *config.Config) {
+						route.Post("/login", func(r *web.Request) *web.Response {
+							var body struct {
+								Username string `json:"username"`
+								Password string `json:"password"`
+							}
+							if err := r.BindInto(&body); err != nil {
+								return web.Fail(err)
+							}
+							if err := auth.Attempt(r, body.Username, body.Password, false); err != nil {
+								return web.Fail(err)
+							}
+							return web.Text("signed in")
+						})
+						route.Post("/forgot-password", func(r *web.Request) *web.Response {
+							var body struct {
+								Email string `json:"email"`
+							}
+							if err := r.BindInto(&body); err != nil {
+								return web.Fail(err)
+							}
+							if err := auth.SendResetLink[usernameUser](r, body.Email); err != nil {
+								return web.Fail(err)
+							}
+							return web.Text("sent")
+						})
+						route.Get("/reset-password/check", func(r *web.Request) *web.Response {
+							user, err := auth.ValidateResetToken[usernameUser](r, r.URL.Query().Get("email"), r.URL.Query().Get("token"))
+							if err != nil {
+								return web.Fail(err)
+							}
+							if user == nil {
+								return web.Text("invalid").WithStatus(http.StatusUnprocessableEntity)
+							}
+							return web.Text("valid")
+						})
+						route.Get("/reset-password/{token}", func(*web.Request) *web.Response {
+							return web.Text("reset")
+						}).Name("password.reset")
+						route.Post("/reset-password", func(r *web.Request) *web.Response {
+							var body struct {
+								Email    string `json:"email"`
+								Token    string `json:"token"`
+								Password string `json:"password"`
+							}
+							if err := r.BindInto(&body); err != nil {
+								return web.Fail(err)
+							}
+							user, err := auth.ResetPassword[usernameUser](r, body.Email, body.Token, body.Password)
+							if err != nil {
+								return web.Fail(err)
+							}
+							return web.Text("reset " + user.Username)
+						})
+					},
+				},
+			}
+
+			client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+			fake := mailtest.New(client)
+			hashed, err := hash.Hasher{Rounds: hash.MinRounds}.Make("secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := usernameUser{Username: "taylor_otwell", Email: "taylor@laravel.com", Password: hashed}
+			if err := model.Create(client.Context(), &user); err != nil {
+				t.Fatal(err)
+			}
+
+			// Session login still queries the configured username column rather than email.
+			client.PostJSON("/login", map[string]string{"username": "taylor@laravel.com", "password": "secret"}).
+				AssertStatus(http.StatusUnprocessableEntity)
+			client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "secret"}).
+				AssertOK().AssertSee("signed in")
+
+			// Password resets still look up users by email.
+			client.PostJSON("/forgot-password", map[string]string{"email": "taylor@laravel.com"}).
+				AssertOK().AssertSee("sent")
+			links := resetLinks(fake)
+			if len(links) != 1 {
+				t.Fatalf("sent %d reset links, want 1", len(links))
+			}
+			link, err := url.Parse(links[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := strings.TrimPrefix(link.Path, "/reset-password/")
+
+			client.Get("/reset-password/check?email=" + url.QueryEscape("taylor@laravel.com") + "&token=" + url.QueryEscape(token)).
+				AssertOK().AssertSee("valid")
+
+			client.PostJSON("/reset-password", map[string]string{
+				"email":    "taylor@laravel.com",
+				"token":    token,
+				"password": "new-secret",
+			}).AssertOK().AssertSee("reset taylor_otwell")
+
+			client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "new-secret"}).
+				AssertOK().AssertSee("signed in")
+		})
 	}
-	user := usernameUser{Username: "taylor_otwell", Email: "taylor@laravel.com", Password: hashed}
-	if err := model.Create(client.Context(), &user); err != nil {
-		t.Fatal(err)
-	}
-
-	// Session login still queries the configured username column rather than email.
-	client.PostJSON("/login", map[string]string{"username": "taylor@laravel.com", "password": "secret"}).
-		AssertStatus(http.StatusUnprocessableEntity)
-	client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "secret"}).
-		AssertOK().AssertSee("signed in")
-
-	// Password resets still look up users by email.
-	client.PostJSON("/forgot-password", map[string]string{"email": "taylor@laravel.com"}).
-		AssertOK().AssertSee("sent")
-	links := resetLinks(fake)
-	if len(links) != 1 {
-		t.Fatalf("sent %d reset links, want 1", len(links))
-	}
-	link, err := url.Parse(links[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := strings.TrimPrefix(link.Path, "/reset-password/")
-
-	client.Get("/reset-password/check?email=" + url.QueryEscape("taylor@laravel.com") + "&token=" + url.QueryEscape(token)).
-		AssertOK().AssertSee("valid")
-
-	client.PostJSON("/reset-password", map[string]string{
-		"email":    "taylor@laravel.com",
-		"token":    token,
-		"password": "new-secret",
-	}).AssertOK().AssertSee("reset taylor_otwell")
-
-	client.PostJSON("/login", map[string]string{"username": "taylor_otwell", "password": "new-secret"}).
-		AssertOK().AssertSee("signed in")
 }
