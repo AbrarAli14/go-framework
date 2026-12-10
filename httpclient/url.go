@@ -12,11 +12,23 @@ import (
 func (c *Client) resolve(rawURL string) (*url.URL, error) {
 	joined := rawURL
 	if c.baseURL != "" && !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		base, baseQuery, _ := strings.Cut(c.baseURL, "?")
-		path, query, _ := strings.Cut(rawURL, "?")
-		joined = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(path, "/")
+		baseWithoutFragment, baseFragment, hasBaseFragment := strings.Cut(c.baseURL, "#")
+		base, baseQuery, _ := strings.Cut(baseWithoutFragment, "?")
+		withoutFragment, fragment, hasFragment := strings.Cut(rawURL, "#")
+		path, query, _ := strings.Cut(withoutFragment, "?")
+		if path == "" {
+			joined = base
+		} else {
+			joined = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(path, "/")
+		}
 		if query := strings.Trim(baseQuery+"&"+query, "&"); query != "" {
 			joined += "?" + query
+		}
+		switch {
+		case hasFragment:
+			joined += "#" + fragment
+		case hasBaseFragment:
+			joined += "#" + baseFragment
 		}
 	}
 	expanded, err := expand(joined, c.params)

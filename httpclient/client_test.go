@@ -79,6 +79,37 @@ func TestBaseURLsKeepTheirQueryString(t *testing.T) {
 	if seen := res.Header.Get("X-Seen"); !strings.HasPrefix(seen, "GET | /v1/users?key=secret&sort=new&page=2 |") {
 		t.Errorf("request = %q", seen)
 	}
+
+	// Empty and query-only URLs keep the base URL's path as given without appending a trailing slash.
+	resource := httpclient.New(httpclient.Options{}).BaseURL(server.URL + "/v1/users")
+	for _, tc := range []struct {
+		rawURL string
+		want   string
+	}{
+		{"", "GET | /v1/users |"},
+		{"?page=2", "GET | /v1/users?page=2 |"},
+		{"/", "GET | /v1/users/ |"},
+	} {
+		res, err := resource.Get(t.Context(), tc.rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen := res.Header.Get("X-Seen"); !strings.HasPrefix(seen, tc.want) {
+			t.Errorf("Get(%q) sent %q, want prefix %q", tc.rawURL, seen, tc.want)
+		}
+	}
+
+	// Base query parameters stay before any #fragment on the request URL.
+	res, err = api.Get(t.Context(), "/docs#install")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen := res.Header.Get("X-Seen"); !strings.HasPrefix(seen, "GET | /v1/docs?key=secret&page=2 |") {
+		t.Errorf("Get(/docs#install) sent %q", seen)
+	}
+	if res.URL.Fragment != "install" {
+		t.Errorf("Get(/docs#install) fragment = %q, want %q", res.URL.Fragment, "install")
+	}
 }
 
 func TestOptionsLeaveTheTemplateAsItIs(t *testing.T) {
