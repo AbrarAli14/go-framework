@@ -68,13 +68,16 @@ func (f *failed) Unwrap() error { return f.err }
 // [Options.Timeout]. The worker cancels the attempt's context with this error
 // as the cause so context-aware operations stop promptly.
 type TimeoutError struct {
+	// Job is the name of the job that ran too long.
+	Job string
 	// Timeout is the duration limit that the attempt exceeded.
 	Timeout time.Duration
 }
 
-// Error returns a message describing the exceeded timeout.
+// Error returns a message naming the job and the timeout it exceeded, so a
+// report of the failure says which job ran too long.
 func (e *TimeoutError) Error() string {
-	return fmt.Sprintf("queue: the job ran longer than its %s timeout", e.Timeout)
+	return fmt.Sprintf("queue: %s ran longer than its %s timeout", e.Job, e.Timeout)
 }
 
 // PanicError reports that a job, middleware, or callback panicked during

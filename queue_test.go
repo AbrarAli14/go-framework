@@ -1359,8 +1359,8 @@ func TestAttemptReportsHowAJobEnded(t *testing.T) {
 	queuetest.Attempt(t, ctx, uploadJob{Gone: true}).AssertDeleted()
 
 	result := queuetest.Attempt(t, ctx, slowJob{}).AssertFailed()
-	if _, ok := errors.AsType[*queue.TimeoutError](result.Err); !ok {
-		t.Errorf("the slow job failed with %v, want a timeout", result.Err)
+	if _, ok := errors.AsType[*queue.TimeoutError](result.Err); !ok || result.Err.Error() != "queue: go.laravel.com_test.slowJob ran longer than its 20ms timeout" {
+		t.Errorf("the slow job failed with %v, want a timeout naming the job", result.Err)
 	}
 
 	key := noteKey(t)
