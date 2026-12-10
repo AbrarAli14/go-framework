@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"go.laravel.com/internal/hostpattern"
 	"go.laravel.com/web"
 )
 
@@ -43,6 +44,10 @@ type stored struct {
 
 // Recorder is an application's bounded in-memory recorder.
 type Recorder struct {
+	// Hosts lists host patterns that record from any address, besides
+	// loopback hosts reached over loopback.
+	Hosts []string
+
 	mu      sync.Mutex
 	entries []stored
 }
@@ -50,7 +55,7 @@ type Recorder struct {
 // Handle serves recorded entries and records the visits that the Inertia
 // middleware marks, for local requests only.
 func (rec *Recorder) Handle(r *web.Request, next web.Next) *web.Response {
-	if !local(r) {
+	if !rec.local(r) {
 		return next(r)
 	}
 	if id, ok := strings.CutPrefix(r.URL.Path, entriesPath); ok {
@@ -160,9 +165,15 @@ func (rec *Recorder) record(r *web.Request, res *web.Response, c *capture, start
 	rec.entries = append(rec.entries, stored{id: c.id, at: started, json: encoded})
 }
 
-func local(r *web.Request) bool {
-	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+// local reports whether r reaches a listed host, or a loopback host from a
+// loopback client. A listed host skips the client check because behind a
+// proxy the client is the visitor's real address.
+func (rec *Recorder) local(r *web.Request) bool {
 	host := r.Hostname()
+	if slices.ContainsFunc(rec.Hosts, func(pattern string) bool { return hostpattern.Match(pattern, host) }) {
+		return true
+	}
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	return net.ParseIP(peer).IsLoopback() && net.ParseIP(r.IP()).IsLoopback() &&
 		(strings.EqualFold(host, "localhost") || net.ParseIP(strings.Trim(host, "[]")).IsLoopback())
 }

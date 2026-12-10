@@ -601,7 +601,7 @@ func New(options Options) (*App, error) {
 	assets.Cache = !cfg.App.Debug
 
 	if cfg.App.Env == config.Local && cfg.Inertia.DevTools {
-		m.Global.Append(&inertiadevtools.Recorder{})
+		m.Global.Append(&inertiadevtools.Recorder{Hosts: cfg.Inertia.DevToolsHosts})
 	}
 
 	*app = App{

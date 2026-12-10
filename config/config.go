@@ -264,6 +264,11 @@ type Inertia struct {
 	// DevTools enables recording on loopback requests in the local environment,
 	// read from INERTIA_DEVTOOLS_ENABLED.
 	DevTools bool
+	// DevToolsHosts lists hosts besides loopback that DevTools also records
+	// from any address in the local environment, such as a tunnel's or a
+	// remote development environment's, read from INERTIA_DEVTOOLS_HOSTS.
+	// "*.example.com" matches every subdomain of example.com.
+	DevToolsHosts []string
 }
 
 // From returns the [Config] for the application attached to ctx, such as a
@@ -333,9 +338,10 @@ func FromEnv(env *Env) *Config {
 		},
 		Log: logFromEnv(env),
 		Inertia: Inertia{
-			SSR:      env.Bool("INERTIA_SSR", false),
-			SSRURL:   strings.TrimRight(env.String("INERTIA_SSR_URL", "http://127.0.0.1:13714"), "/"),
-			DevTools: env.Bool("INERTIA_DEVTOOLS_ENABLED", false),
+			SSR:           env.Bool("INERTIA_SSR", false),
+			SSRURL:        strings.TrimRight(env.String("INERTIA_SSR_URL", "http://127.0.0.1:13714"), "/"),
+			DevTools:      env.Bool("INERTIA_DEVTOOLS_ENABLED", false),
+			DevToolsHosts: env.List("INERTIA_DEVTOOLS_HOSTS"),
 		},
 		Features: featuresFromEnv(env),
 

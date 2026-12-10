@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/hostpattern"
 	"go.laravel.com/web"
 )
 
@@ -49,17 +50,10 @@ func (m TrustHosts) trusts(host, appURL string) bool {
 	patterns := m.Hosts
 	if len(patterns) == 0 {
 		app := appHost(appURL)
-		return app == "*" || host == app || isSubdomain(host, app)
+		return app == "*" || host == app || hostpattern.Subdomain(host, app)
 	}
 
-	return slices.ContainsFunc(patterns, func(pattern string) bool {
-		pattern = strings.ToLower(pattern)
-		if parent, ok := strings.CutPrefix(pattern, "*."); ok {
-			return isSubdomain(host, parent)
-		}
-
-		return pattern == "*" || pattern == host
-	})
+	return slices.ContainsFunc(patterns, func(pattern string) bool { return hostpattern.Match(pattern, host) })
 }
 
 // appHost returns the lowercase host of appURL, parsing each URL once.
@@ -78,9 +72,3 @@ func appHost(appURL string) string {
 
 // appHosts holds the host of each APP_URL that appHost has parsed.
 var appHosts sync.Map
-
-func isSubdomain(host, parent string) bool {
-	subdomain, ok := strings.CutSuffix(host, "."+parent)
-
-	return ok && subdomain != "" && parent != ""
-}

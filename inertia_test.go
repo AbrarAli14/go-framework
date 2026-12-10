@@ -131,6 +131,49 @@ func TestInertiaDevToolsRecordsOnlyLocalOptIn(t *testing.T) {
 	}
 }
 
+func TestInertiaDevToolsRecordsListedHostsFromAnyAddress(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env, cfg.Inertia.DevTools, cfg.Inertia.DevToolsHosts = config.Local, true, []string{"*.tunnel.test"}
+	app, err := laravel.New(laravel.Options{
+		Config: cfg, Views: testviews.Files, ViewFuncs: testviews.Funcs,
+		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(inertia.Middleware{}) },
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/settings", func(*web.Request) *web.Response {
+				return inertia.Render("Settings", inertia.Props{"name": "Avery"})
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	request := func(host, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		r.RemoteAddr = "192.0.2.4:10000"
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w
+	}
+
+	id := request("dev.tunnel.test", "/settings").Header().Get("X-Inertia-Devtools-Id")
+	if id == "" {
+		t.Fatal("a listed host was not recorded")
+	}
+	entry := request("dev.tunnel.test", "/_inertia/devtools/entries/"+id)
+	var body struct {
+		Meta struct {
+			Component string `json:"component"`
+		} `json:"__meta"`
+	}
+	if err := json.Unmarshal(entry.Body.Bytes(), &body); err != nil || entry.Code != http.StatusOK || body.Meta.Component != "Settings" {
+		t.Fatalf("unexpected DevTools entry: %d %s", entry.Code, entry.Body.String())
+	}
+
+	if id := request("tunnel.test.example", "/settings").Header().Get("X-Inertia-Devtools-Id"); id != "" {
+		t.Fatal("an unlisted host was recorded")
+	}
+}
+
 func TestAFullVisitRendersThePageIntoTheRootView(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{
 		middleware: inertia.Middleware{Share: func(*web.Request) (inertia.Props, error) {
