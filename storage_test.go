@@ -205,6 +205,14 @@ func TestRoutesWinOverMounts(t *testing.T) {
 	client.Post("/storage/taken", nil).AssertStatus(http.StatusMethodNotAllowed)
 }
 
+func TestPathsBeneathAFileOnAMountedDiskAreNotFound(t *testing.T) {
+	client := storageApp(t)
+	client.Disk("public").Put(context.Background(), "avatars/7.png", png)
+
+	client.Get("/storage/avatars/7.png").AssertOK()
+	client.Get("/storage/avatars/7.png/thumbnail").AssertNotFound()
+}
+
 func TestInvalidDisksStopTheApplication(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Filesystems.Default = "s3"

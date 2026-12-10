@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // local keeps files in a directory. Each operation opens the directory as
@@ -43,7 +44,7 @@ func (l *local) open(_ context.Context, name string) (*File, error) {
 
 	file, err := root.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, beneathFile("open", name, err)
 	}
 	info, err := file.Stat()
 	if err == nil && !info.Mode().IsRegular() {
@@ -66,7 +67,7 @@ func (l *local) stat(_ context.Context, name string) (Metadata, error) {
 
 	info, err := root.Stat(name)
 	if err != nil {
-		return Metadata{}, err
+		return Metadata{}, beneathFile("stat", name, err)
 	}
 	if !info.Mode().IsRegular() {
 		return Metadata{}, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
@@ -139,7 +140,7 @@ func (l *local) delete(_ context.Context, name string) error {
 	defer root.Close()
 
 	info, err := root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(beneathFile("delete", name, err), fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -161,7 +162,7 @@ func (l *local) rename(name, destination string) error {
 
 	info, err := root.Stat(name)
 	if err != nil {
-		return err
+		return beneathFile("rename", name, err)
 	}
 	if !info.Mode().IsRegular() {
 		return &fs.PathError{Op: "rename", Path: name, Err: fs.ErrNotExist}
@@ -237,7 +238,7 @@ func (l *local) directoryExists(_ context.Context, name string) (bool, error) {
 	defer root.Close()
 
 	info, err := root.Stat(name)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(beneathFile("stat", name, err), fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
@@ -258,7 +259,7 @@ func (l *local) deleteDirectory(_ context.Context, name string) error {
 	defer root.Close()
 
 	info, err := root.Stat(name)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+	if errors.Is(beneathFile("delete", name, err), fs.ErrNotExist) || err == nil && !info.IsDir() {
 		return nil
 	}
 	if err != nil {
@@ -289,6 +290,16 @@ func (l *local) sameRoot(other *local) bool {
 	}
 
 	return os.SameFile(a, b)
+}
+
+// beneathFile reports a path that runs through a file, such as
+// report.pdf/draft, as a missing file, since nothing can be there.
+func beneathFile(op, name string, err error) error {
+	if errors.Is(err, syscall.ENOTDIR) {
+		return &fs.PathError{Op: op, Path: name, Err: fs.ErrNotExist}
+	}
+
+	return err
 }
 
 // notExist reports a disk whose directory doesn't exist yet as a missing

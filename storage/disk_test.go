@@ -290,6 +290,34 @@ func TestDeleteDirectoryLeavesFiles(t *testing.T) {
 	})
 }
 
+func TestPathsBeneathAFileAreMissing(t *testing.T) {
+	eachDisk(t, func(t *testing.T, disk *storage.Disk, dir string) {
+		ctx := t.Context()
+		report := dir + "/report.pdf"
+		draft := report + "/draft"
+		must(t, disk.Put(ctx, report, []byte("report")))
+
+		if _, err := disk.Get(ctx, draft); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Get(report.pdf/draft) = %v, want fs.ErrNotExist", err)
+		}
+		if exists, err := disk.Exists(ctx, draft); err != nil || exists {
+			t.Errorf("Exists(report.pdf/draft) = %v, %v; want false, nil", exists, err)
+		}
+		if err := disk.Move(ctx, draft, dir+"/draft.pdf"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Move(report.pdf/draft) = %v, want fs.ErrNotExist", err)
+		}
+		must(t, disk.Delete(ctx, draft))
+		if exists, err := disk.DirectoryExists(ctx, draft); err != nil || exists {
+			t.Errorf("DirectoryExists(report.pdf/draft) = %v, %v; want false, nil", exists, err)
+		}
+		must(t, disk.DeleteDirectory(ctx, draft))
+
+		if got, err := disk.Get(ctx, report); err != nil || string(got) != "report" {
+			t.Errorf("Get(report.pdf) = %q, %v; want the file untouched", got, err)
+		}
+	})
+}
+
 func TestCopyingAndMoving(t *testing.T) {
 	eachDisk(t, func(t *testing.T, disk *storage.Disk, dir string) {
 		ctx := t.Context()
