@@ -908,7 +908,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 // aggregate reads the same.
 func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string) (string, error) {
 	d := conn.dialect
-	if column == "" && len(q.columns) == 0 && len(q.havings) == 0 && !q.distinct && len(q.unions) == 0 {
+	if column == "" && len(q.columns) == 0 && !q.distinct && len(q.unions) == 0 {
 		// A row or group counts once whatever it reads, and reading
 		// every column fails on a grouped query.
 		q.columns = []selected{unnamed(fixed("1"))}

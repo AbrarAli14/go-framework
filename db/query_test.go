@@ -730,6 +730,40 @@ func TestHavingFiltersGroupsByAggregates(t *testing.T) {
 		if _, err := byUser.Having("sum(*)", ">", 1).Count(ctx); err == nil {
 			t.Error("sum(*) counted, want an error")
 		}
+
+		// Counting grouped or aggregate Having queries without an explicit Select
+		// must not project * inside the grouped subquery.
+		grouped := db.Table("dbtest_posts").On(conn).GroupBy("user_id")
+		countCases := []struct {
+			name  string
+			query *db.Query
+			want  int
+		}{
+			{"grouped having count", grouped.Having("count(*)", "=", 3), 1},
+			{"grouped having sum", grouped.Having("sum(votes)", ">", 600), 2},
+			{"grouped having column", grouped.Having("user_id", "=", abigail), 1},
+			{"grouped having raw", grouped.HavingRaw("sum(votes) > ?", 600), 2},
+		}
+		if conn.Dialect() != db.SQLite {
+			countCases = append(countCases,
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate match", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 600), 1},
+				struct {
+					name  string
+					query *db.Query
+					want  int
+				}{"ungrouped having aggregate miss", db.Table("dbtest_posts").On(conn).Having("sum(votes)", ">", 100000), 0},
+			)
+		}
+		for _, c := range countCases {
+			got, err := c.query.Count(ctx)
+			if err != nil || got != c.want {
+				t.Errorf("%s: Count = (%d, %v), want (%d, nil)", c.name, got, err, c.want)
+			}
+		}
 	})
 }
 
