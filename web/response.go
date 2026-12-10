@@ -417,7 +417,12 @@ func serveFile(w http.ResponseWriter, r *Request, path, name string) {
 		return
 	}
 
-	serveContent(w, r, cmp.Or(name, filepath.Base(path)), info.ModTime(), file)
+	contentName := filepath.Base(path)
+	if mime.TypeByExtension(filepath.Ext(name)) != "" {
+		contentName = name
+	}
+
+	serveContent(w, r, contentName, info.ModTime(), file)
 }
 
 // serveContent sends content, answering range and conditional requests.
