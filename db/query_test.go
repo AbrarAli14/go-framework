@@ -908,6 +908,11 @@ func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 		if err := users.Where("email", "=", "joe@laravel.com").UpdateOrInsert(ctx, nil, db.Values{"email": "joe@laravel.com", "name": "Joe"}); err != nil {
 			t.Fatal(err)
 		}
+		for _, empty := range []db.Values{nil, {}} {
+			if err := users.UpdateOrInsert(ctx, empty, db.Values{"name": "Overwritten"}); err == nil {
+				t.Errorf("UpdateOrInsert(%#v) without Where succeeded, want an error", empty)
+			}
+		}
 
 		type userSummary struct{ Name, Email string }
 		got, err := users.Select("name", "email").OrderBy("id").Get[userSummary](ctx)

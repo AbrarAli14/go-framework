@@ -531,6 +531,12 @@ func (q *Query) writable() error {
 // can both insert a row. Use [Query.Upsert] backed by a unique index when
 // atomic deduplication is required.
 func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) error {
+	if err := q.writable(); err != nil {
+		return err
+	}
+	if len(q.wheres) == 0 && len(attributes) == 0 {
+		return errors.New("db: UpdateOrInsert needs at least one lookup attribute or Where condition: use Insert to insert without a lookup")
+	}
 	conn := q.conn(ctx)
 	values, _ = resolveValues(values)
 	matching := q.grouped().On(conn.Writer())

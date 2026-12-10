@@ -909,6 +909,18 @@ func TestFirstOrCreateFindsOrCreates(t *testing.T) {
 		if err != nil || isNew || updated.ID != created.ID || updated.Title != "Updated" || find(t, conn, "fresh").Title != "Updated" {
 			t.Errorf("UpdateOrCreate returned %+v (%v), want the fresh post with the title Updated", updated, err)
 		}
+
+		for _, empty := range []db.Values{nil, {}} {
+			if _, _, err := model.FirstOrCreate[Post](ctx, empty, db.Values{"title": "Unfiltered"}); err == nil {
+				t.Errorf("FirstOrCreate(%#v) succeeded, want an error", empty)
+			}
+			if _, _, err := model.UpdateOrCreate[Post](ctx, empty, db.Values{"title": "Overwritten"}); err == nil {
+				t.Errorf("UpdateOrCreate(%#v) succeeded, want an error", empty)
+			}
+		}
+		if find(t, conn, "hello").Title != "Hello" || find(t, conn, "fresh").Title != "Updated" {
+			t.Error("empty lookup attributes modified existing posts")
+		}
 	})
 }
 

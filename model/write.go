@@ -602,8 +602,16 @@ func Keys[T any](models []T) []any {
 // the unique constraint violation and returns the existing row with created
 // set to false.
 func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
+	return firstOrCreate[T](ctx, "FirstOrCreate", attributes, values)
+}
+
+func firstOrCreate[T any](ctx context.Context, operation string, attributes, values db.Values) (m T, created bool, err error) {
 	query := Query[T]()
 	s := query.schema
+	attributes = s.expand(attributes)
+	if len(attributes) == 0 {
+		return m, false, fmt.Errorf("model: %s needs at least one lookup attribute: use model.Create to insert without a lookup", operation)
+	}
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		query = query.Where(column, "=", attributes[column])
 	}
@@ -620,7 +628,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 	}
 
 	row := db.Values{}
-	maps.Copy(row, s.expand(attributes))
+	maps.Copy(row, attributes)
 	maps.Copy(row, values)
 	at := stampTime(ctx)
 	for _, f := range []*field{s.createdAt, s.updatedAt} {
@@ -669,7 +677,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 // new row was inserted.
 func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
 	values = resolveValues(values)
-	m, created, err = FirstOrCreate[T](ctx, attributes, values)
+	m, created, err = firstOrCreate[T](ctx, "UpdateOrCreate", attributes, values)
 	if err != nil || created || len(values) == 0 {
 		return m, created, err
 	}
