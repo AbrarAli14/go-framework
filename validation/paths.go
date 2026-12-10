@@ -323,11 +323,12 @@ func (r *run) expandConcrete(base []string, pattern string) match {
 			leftOut = true
 			present = false
 		}
+		// targetChild reads the parent's data to place segment, as expand does.
+		targetNode = targetChild(curTarget, dataNode, segment)
 		var dataOK bool
 		if r.hasData {
 			dataNode, dataOK = childOf(dataNode, segment)
 		}
-		targetNode = targetChild(curTarget, dataNode, segment)
 		if r.hasData {
 			present = present && dataOK
 		} else {

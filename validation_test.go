@@ -314,6 +314,38 @@ func TestNestedStructsAreValidatedWithTheirOwnRules(t *testing.T) {
 	client.PostJSON("/api/bind", map[string]any{}).AssertNoContent()
 }
 
+type restock struct {
+	Lines []restockLine `json:"lines"`
+}
+
+type restockLine struct {
+	Quantity numeric.Decimal `json:"quantity"`
+}
+
+func (l *restockLine) Rules() validation.Rules {
+	return validation.For(l, rule.Field(&l.Quantity, rule.Func(func(_ context.Context, f validation.Field) error {
+		if _, ok := f.Value.(numeric.Decimal); !ok {
+			return f.Fail("the quantity was not bound")
+		}
+		return nil
+	})))
+}
+
+func TestANestedSliceItemsRuleReadsItsBoundValue(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+		route.Post("/restock", func(r *web.Request) *web.Response {
+			if _, err := r.Validate[restock](); err != nil {
+				return web.Fail(err)
+			}
+			return web.NoContent()
+		})
+	}}})
+
+	// Each item has as many fields as the slice has items, so a slice index
+	// read against the item's keys instead of the slice's misses the item.
+	client.PostJSON("/api/restock", map[string]any{"lines": []any{map[string]any{"quantity": "2.5"}}}).AssertNoContent()
+}
+
 // updateAddresses has no rules of its own: they all live on the address.
 type updateAddresses struct {
 	Shipping checkoutAddress `json:"shipping"`
