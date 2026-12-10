@@ -121,7 +121,7 @@ func (b *Blueprint) Comment(comment string) {
 func (b *Blueprint) column(kind columnKind, name string) *Column {
 	c := &Column{blueprint: b, kind: kind, name: name}
 	switch kind {
-	case timeColumn, timeTZColumn, dateTimeColumn, timestampColumn:
+	case timeColumn, timeTZColumn, dateTimeColumn, timestampColumn, timestampTZColumn:
 		c.precision = b.timePrecision
 	}
 	b.add(&schemaCommand{kind: addColumn, column: c})
@@ -273,6 +273,11 @@ func (b *Blueprint) DateTime(name string) *Column { return b.column(dateTimeColu
 // zone conversions. Laravel stores and reads all timestamps in UTC.
 func (b *Blueprint) Timestamp(name string) *Column { return b.column(timestampColumn, name) }
 
+// TimestampTZ adds a timestamp column with a time zone, which is `timestamp
+// with time zone` on PostgreSQL, such as for a table that another application
+// also uses. On other dialects, it is the same as [Blueprint.Timestamp].
+func (b *Blueprint) TimestampTZ(name string) *Column { return b.column(timestampTZColumn, name) }
+
 // Year adds a four-digit year column.
 func (b *Blueprint) Year(name string) *Column { return b.column(yearColumn, name) }
 
@@ -416,9 +421,22 @@ func (b *Blueprint) Timestamps() {
 	b.Timestamp("updated_at").Nullable()
 }
 
+// TimestampsTZ adds nullable created_at and updated_at columns, as
+// [Blueprint.Timestamps] does, with the type of [Blueprint.TimestampTZ].
+func (b *Blueprint) TimestampsTZ() {
+	b.TimestampTZ("created_at").Nullable()
+	b.TimestampTZ("updated_at").Nullable()
+}
+
 // SoftDeletes adds a nullable deleted_at timestamp.
 func (b *Blueprint) SoftDeletes() {
 	b.Timestamp("deleted_at").Nullable()
+}
+
+// SoftDeletesTZ adds a nullable deleted_at column, as [Blueprint.SoftDeletes]
+// does, with the type of [Blueprint.TimestampTZ].
+func (b *Blueprint) SoftDeletesTZ() {
+	b.TimestampTZ("deleted_at").Nullable()
 }
 
 // RememberToken adds a nullable remember_token of 100 characters.
@@ -728,6 +746,7 @@ const (
 	timeTZColumn
 	dateTimeColumn
 	timestampColumn
+	timestampTZColumn
 	yearColumn
 	binaryColumn
 	uuidColumn

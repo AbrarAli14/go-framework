@@ -533,7 +533,7 @@ func (b *Blueprint) currentDefault(c *Column) string {
 		}
 
 		return "(YEAR(CURDATE()))"
-	case dateTimeColumn, timestampColumn:
+	case dateTimeColumn, timestampColumn, timestampTZColumn:
 		return b.currentTimestamp(c)
 	}
 
@@ -683,8 +683,10 @@ func (b *Blueprint) columnType(c *Column) string {
 		}
 
 		return "time"
-	case dateTimeColumn, timestampColumn:
+	case dateTimeColumn, timestampColumn, timestampTZColumn:
 		switch {
+		case pg && c.kind == timestampTZColumn:
+			return "timestamp(" + strconv.Itoa(c.precision) + ") with time zone"
 		case pg:
 			return "timestamp(" + strconv.Itoa(c.precision) + ") without time zone"
 		case sqlite:

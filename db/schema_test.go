@@ -202,6 +202,50 @@ func TestCreatedTablesKeepEveryColumnTypesValues(t *testing.T) {
 	})
 }
 
+func TestTimestampsWithATimeZoneHaveOneOnlyOnPostgres(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		create(t, conn, "schematest_events", func(table *db.Blueprint) {
+			table.ID()
+			table.Timestamp("seen_at").Nullable()
+			table.TimestampTZ("starts_at")
+			table.TimestampsTZ()
+			table.SoftDeletesTZ()
+		})
+
+		chicago, err := time.LoadLocation("America/Chicago")
+		if err != nil {
+			t.Skip(err)
+		}
+		at := time.Date(2026, 11, 10, 9, 30, 15, 123456000, chicago)
+		events := db.Table("schematest_events").On(conn)
+		id, err := events.InsertGetID(t.Context(), db.Values{"starts_at": at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored, err := events.Where("id", "=", id).Value[time.Time](t.Context(), "starts_at"); err != nil || !stored.Equal(at) {
+			t.Errorf("starts_at read back %v (%v), want %v", stored, err, at.UTC())
+		}
+
+		columns, err := conn.Schema().Columns(conn.Context(t.Context()), "schematest_events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		types := map[string]string{}
+		for _, column := range columns {
+			types[column.Name] = column.Type
+		}
+		want := types["seen_at"]
+		if conn.Dialect() == db.Postgres {
+			want = "timestamp(6) with time zone"
+		}
+		for _, name := range []string{"starts_at", "created_at", "updated_at", "deleted_at"} {
+			if types[name] != want {
+				t.Errorf("%s is %q, want %q", name, types[name], want)
+			}
+		}
+	})
+}
+
 func TestDefaultsFillColumnsThatAnInsertLeavesOut(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		create(t, conn, "schematest_defaults", func(table *db.Blueprint) {
