@@ -300,6 +300,7 @@ func TestInertiaVisitsRedirectAsTheClientNeeds(t *testing.T) {
 	inertiaClient.Post("/posts/1/comments", nil).
 		AssertStatus(http.StatusConflict).
 		AssertHeader("X-Inertia-Redirect", "/posts/1#comments").
+		AssertHeader("Vary", "X-Inertia").
 		AssertHeaderMissing("Location")
 	inertiaClient.WithHeader("Purpose", "prefetch").Post("/posts/1/comments", nil).AssertStatus(http.StatusFound)
 
@@ -649,6 +650,25 @@ func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 
 	// Without an error page, errors render as on other routes.
 	inertiaApp(t, inertiaOptions{routes: routes}).Get("/forbidden").AssertForbidden().AssertDontSee(`data-page`)
+}
+
+func TestErrorPagesPreserveCookiesAndHeaders(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{ErrorPage: "Error"},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Get("/limited", func(*web.Request) *web.Response {
+				return web.Abort(http.StatusTooManyRequests).
+					WithHeader("Retry-After", "60").
+					WithCookie(&http.Cookie{Name: "rate_limited", Value: "1", Path: "/"})
+			})
+		},
+	})
+
+	visit(client).Get("/limited").
+		AssertStatus(http.StatusTooManyRequests).
+		AssertInertia("Error").
+		AssertHeader("Retry-After", "60").
+		AssertCookie("rate_limited", "1")
 }
 
 func TestTheErrorPageKeepsSharedPropsNamedStatusAndMessage(t *testing.T) {

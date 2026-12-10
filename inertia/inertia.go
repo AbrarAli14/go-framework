@@ -193,9 +193,7 @@ func visitRedirect(r *web.Request, res *web.Response) *web.Response {
 	}
 
 	redirect := web.NoContent().WithStatus(http.StatusConflict).WithHeader(headerRedirect, location)
-	for _, cookie := range res.Cookies() {
-		redirect.WithCookie(cookie)
-	}
+	copyResponseMetadata(redirect, res, "Location")
 
 	return redirect
 }
@@ -243,13 +241,20 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 		r.Report(err)
 		return res
 	}
-	for key, values := range res.Header {
-		if key != "Content-Type" && key != "Content-Length" {
-			page.Header[key] = values
-		}
-	}
+	copyResponseMetadata(page, res)
 
 	return page
+}
+
+func copyResponseMetadata(dst, src *web.Response, skip ...string) {
+	for key, values := range src.Header {
+		if key != "Content-Type" && key != "Content-Length" && !slices.Contains(skip, key) {
+			dst.Header[key] = values
+		}
+	}
+	for _, cookie := range src.Cookies() {
+		dst.WithCookie(cookie)
+	}
 }
 
 // headProp is the prop that carries the page's head tags, which Inertia's
