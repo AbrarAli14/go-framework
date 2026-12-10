@@ -1138,6 +1138,39 @@ type showPostPage struct {
 
 func (showPostPage) Component() string { return "Posts/Show" }
 
+type optionalPropPage struct {
+	Title string        `json:"title"`
+	Stats *inertia.Prop `json:"stats"`
+}
+
+func (optionalPropPage) Component() string { return "Dashboard" }
+
+func TestNilPropPointersRenderAsNull(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Get("/page", func(*web.Request) *web.Response {
+			return inertia.RenderPage(optionalPropPage{Title: "Overview"})
+		})
+		route.Get("/props", func(*web.Request) *web.Response {
+			var stats *inertia.Prop
+			return inertia.Render("Dashboard", inertia.Props{
+				"stats":  stats,
+				"loaded": func(context.Context) (*inertia.Prop, error) { return nil, nil },
+				"always": inertia.Always(stats),
+			})
+		})
+	}})
+
+	v := visit(client)
+	v.Get("/page").AssertOK().
+		AssertProp("title", "Overview").
+		AssertProp("stats", nil)
+
+	v.Get("/props").AssertOK().
+		AssertProp("stats", nil).
+		AssertProp("loaded", nil).
+		AssertProp("always", nil)
+}
+
 func TestRenderMergesPropsAndRenderPageReadsAStruct(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
 		route.Get("/dashboard", func(*web.Request) *web.Response {
