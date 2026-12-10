@@ -2865,3 +2865,172 @@ func TestRelationshipAggregateQueryShapes(t *testing.T) {
 		}
 	})
 }
+
+type ThroughOwner interface{ throughOwner() }
+
+type ThroughOrg struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+
+	Nodes               []ThroughNode `model:"morph_many,name=owner"`
+	OrgGrandchildren    []ThroughNode `model:"has_many_through,through=nodes.children"`
+	HasOrgGrandchildren bool          `model:"exists=org_grandchildren"`
+}
+
+func (ThroughOrg) TableName() string { return "modeltest_through_orgs" }
+
+func (*ThroughOrg) throughOwner() {}
+
+type ThroughNode struct {
+	ID        int64  `json:"id"`
+	ParentID  *int64 `json:"parent_id"`
+	OwnerType string `json:"owner_type"`
+	OwnerID   int64  `json:"owner_id"`
+	Name      string `json:"name"`
+	Active    bool   `json:"active"`
+
+	Owner               ThroughOwner  `model:"morph_to"`
+	Children            []ThroughNode `model:"has_many,foreign_key=parent_id"`
+	ActiveChildren      []ThroughNode `model:"has_many,foreign_key=parent_id,scope=OnlyActive"`
+	Grandchildren       []ThroughNode `model:"has_many_through,through=children.children"`
+	ActiveGrandchildren []ThroughNode `model:"has_many_through,through=active_children.children"`
+	LatestGrandchild    *ThroughNode  `model:"has_one_through,through=children.children,of_many=latest"`
+	GrandchildrenCount  int           `model:"count"`
+	HasGrandchildren    bool          `model:"exists=grandchildren"`
+}
+
+func (ThroughNode) TableName() string { return "modeltest_through_nodes" }
+
+func (ThroughNode) OnlyActive(q *model.Builder[ThroughNode]) *model.Builder[ThroughNode] {
+	return q.Where("active", "=", true)
+}
+
+func TestSelfReferentialThroughRelationships(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		for _, statement := range []string{
+			"drop table if exists modeltest_through_nodes",
+			"drop table if exists modeltest_through_orgs",
+			"create table modeltest_through_orgs (id bigint primary key, name varchar(255) not null)",
+			"create table modeltest_through_nodes (id bigint primary key, parent_id bigint null, owner_type varchar(255) not null, owner_id bigint not null, name varchar(255) not null, active boolean not null)",
+		} {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+
+		for _, org := range []ThroughOrg{
+			{ID: 1, Name: "Acme"},
+			{ID: 2, Name: "Empty"},
+		} {
+			if err := model.Create(ctx, &org); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rootID, midActiveID, midInactiveID, decoyID := int64(1), int64(2), int64(3), int64(4)
+		for _, node := range []ThroughNode{
+			// Tree rooted at node 1 (owned by ThroughOrg 1):
+			//   1 (Root) -> 2 (MidActive, active=true) -> 5 (LeafOne, active=true), 6 (LeafTwo, active=false)
+			//            -> 3 (MidInactive, active=false) -> 7 (HiddenLeaf, active=true)
+			{ID: rootID, OwnerType: "through_org", OwnerID: 1, Name: "Root", Active: true},
+			{ID: midActiveID, ParentID: &rootID, OwnerType: "other", OwnerID: 1, Name: "MidActive", Active: true},
+			{ID: midInactiveID, ParentID: &rootID, OwnerType: "other", OwnerID: 1, Name: "MidInactive", Active: false},
+			// Same owner_id=1 as Root, but wrong owner_type ("other"): its child (8) must not appear on ThroughOrg 1.
+			{ID: decoyID, OwnerType: "other", OwnerID: 1, Name: "Decoy", Active: true},
+			{ID: 5, ParentID: &midActiveID, OwnerType: "other", OwnerID: 99, Name: "LeafOne", Active: true},
+			{ID: 6, ParentID: &midActiveID, OwnerType: "other", OwnerID: 99, Name: "LeafTwo", Active: false},
+			{ID: 7, ParentID: &midInactiveID, OwnerType: "other", OwnerID: 99, Name: "HiddenLeaf", Active: true},
+			{ID: 8, ParentID: &decoyID, OwnerType: "other", OwnerID: 99, Name: "DecoyLeaf", Active: true},
+		} {
+			if err := model.Create(ctx, &node); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		nodeName := func(n ThroughNode) string { return n.Name }
+
+		// Parent == intermediate == related: eager loads, scope on first hop, of_many, count, exists.
+		nodes, err := model.Query[ThroughNode]().
+			With("grandchildren", "active_grandchildren", "latest_grandchild").
+			WithCount("grandchildren").
+			WithExists("grandchildren").
+			Where("id", "=", rootID).
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(nodes) != 1 {
+			t.Fatalf("got %d root nodes, want 1", len(nodes))
+		}
+		root := nodes[0]
+		if diff := cmp.Diff([]string{"HiddenLeaf", "LeafOne", "LeafTwo"}, names(root.Grandchildren, nodeName)); diff != "" {
+			t.Errorf("Root.Grandchildren differ (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"LeafOne", "LeafTwo"}, names(root.ActiveGrandchildren, nodeName)); diff != "" {
+			t.Errorf("Root.ActiveGrandchildren (scoped first hop) differ (-want +got):\n%s", diff)
+		}
+		if root.LatestGrandchild == nil || root.LatestGrandchild.Name != "HiddenLeaf" {
+			t.Errorf("Root.LatestGrandchild = %+v, want HiddenLeaf", root.LatestGrandchild)
+		}
+		if root.GrandchildrenCount != 3 || !root.HasGrandchildren {
+			t.Errorf("Root count=%d exists=%v, want count=3 exists=true", root.GrandchildrenCount, root.HasGrandchildren)
+		}
+
+		relatedGrandchildren, err := model.Related[ThroughNode](&root, "grandchildren").OrderBy("id").Get(ctx)
+		if diff := cmp.Diff([]string{"LeafOne", "LeafTwo", "HiddenLeaf"}, titlesOf(relatedGrandchildren, nodeName)); err != nil || diff != "" {
+			t.Errorf("Related(grandchildren) differ (%v) (-want +got):\n%s", err, diff)
+		}
+
+		// Has, WhereHas, DoesntHave, HasCount, OrderByCountDesc on self-referential through.
+		withGrandchildren, err := model.Query[ThroughNode]().Has("grandchildren").OrderBy("id").Get(ctx)
+		if diff := cmp.Diff([]string{"Root"}, names(withGrandchildren, nodeName)); err != nil || diff != "" {
+			t.Errorf("Has(grandchildren) differ (%v) (-want +got):\n%s", err, diff)
+		}
+		withInactiveGrandchild, err := model.Query[ThroughNode]().WhereHas("grandchildren", func(q *model.Builder[ThroughNode]) *model.Builder[ThroughNode] {
+			return q.Where("name", "=", "LeafTwo")
+		}).Get(ctx)
+		if diff := cmp.Diff([]string{"Root"}, names(withInactiveGrandchild, nodeName)); err != nil || diff != "" {
+			t.Errorf("WhereHas(grandchildren) differ (%v) (-want +got):\n%s", err, diff)
+		}
+		withoutGrandchildren, err := model.Query[ThroughNode]().DoesntHave("grandchildren").OrderBy("id").Get(ctx)
+		if len(withoutGrandchildren) != 7 || err != nil {
+			t.Errorf("DoesntHave(grandchildren) = %d (%v), want 7", len(withoutGrandchildren), err)
+		}
+		multiGrandchildren, err := model.Query[ThroughNode]().HasCount("grandchildren", ">=", 2).Get(ctx)
+		if diff := cmp.Diff([]string{"Root"}, names(multiGrandchildren, nodeName)); err != nil || diff != "" {
+			t.Errorf("HasCount(grandchildren >= 2) differ (%v) (-want +got):\n%s", err, diff)
+		}
+		orderedByGrandchildren, err := model.Query[ThroughNode]().OrderByCountDesc("grandchildren").OrderByDesc("id").Limit(2).Get(ctx)
+		if diff := cmp.Diff([]string{"Root", "DecoyLeaf"}, titlesOf(orderedByGrandchildren, nodeName)); err != nil || diff != "" {
+			t.Errorf("OrderByCountDesc(grandchildren) differ (%v) (-want +got):\n%s", err, diff)
+		}
+
+		// Parent != intermediate == related, plus polymorphic morph_many first hop.
+		orgs, err := model.Query[ThroughOrg]().
+			With("org_grandchildren").
+			WithExists("org_grandchildren").
+			OrderBy("id").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(orgs) != 2 {
+			t.Fatalf("got %d orgs, want 2", len(orgs))
+		}
+		if diff := cmp.Diff([]string{"MidActive", "MidInactive"}, names(orgs[0].OrgGrandchildren, nodeName)); diff != "" {
+			t.Errorf("Acme.OrgGrandchildren differ (-want +got):\n%s", diff)
+		}
+		if !orgs[0].HasOrgGrandchildren || orgs[1].HasOrgGrandchildren || len(orgs[1].OrgGrandchildren) != 0 {
+			t.Errorf("unexpected org grandchildren flags/slices: %+v", orgs)
+		}
+		orgWithGrandchildren, err := model.Query[ThroughOrg]().Has("org_grandchildren").Get(ctx)
+		if err != nil || len(orgWithGrandchildren) != 1 || orgWithGrandchildren[0].Name != "Acme" {
+			t.Errorf("Has(org_grandchildren) = %+v (%v), want [Acme]", orgWithGrandchildren, err)
+		}
+		relatedOrgGrandchildren, err := model.Related[ThroughNode](&orgs[0], "org_grandchildren").OrderBy("id").Get(ctx)
+		if diff := cmp.Diff([]string{"MidActive", "MidInactive"}, titlesOf(relatedOrgGrandchildren, nodeName)); err != nil || diff != "" {
+			t.Errorf("Related(org_grandchildren) differ (%v) (-want +got):\n%s", err, diff)
+		}
+	})
+}

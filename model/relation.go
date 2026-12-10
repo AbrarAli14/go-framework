@@ -387,7 +387,11 @@ func (r *relation) keys(parent, related *schema) keys {
 		return keys{cmp.Or(r.localKey, parent.key.Column), related.table + "." + r.morph + "_id"}
 	case hasOneThrough, hasManyThrough:
 		first, intermediate, _ := r.hops(parent, related)
-		return first.keys(parent, intermediate)
+		k := first.keys(parent, intermediate)
+		if intermediate.table == related.table {
+			k.remote = throughAlias + "." + strings.TrimPrefix(k.remote, intermediate.table+".")
+		}
+		return k
 	}
 
 	return keys{local: parent.key.Column, remote: r.joinTable(parent, related) + "." + r.parentColumnFor(parent)}

@@ -37,6 +37,8 @@ func (r *relation) checkHop(s *schema, hop *relation) {
 	panic(fmt.Sprintf("model: %s.%s reaches its models through %s's %s, which is a %s relationship, but a through relationship reaches them through has_one, has_many, morph_one, or morph_many relationships without of_many", r.owner, r.fieldName, s.name, hop.name, hop.kind))
 }
 
+const throughAlias = "laravel_through"
+
 // throughBase starts a query of the related rows of r, a through
 // relationship: the rows of the intermediate model's relationship, joined
 // to the intermediate table, so the parent's key is there to filter by.
@@ -45,12 +47,29 @@ func (r *relation) checkHop(s *schema, hop *relation) {
 func (r *relation) throughBase(parent, related *schema) *db.Query {
 	first, intermediate, second := r.hops(parent, related)
 	k := second.keys(intermediate, related)
-	q := second.rows(intermediate, related, nil).Join(intermediate.table, intermediate.table+"."+k.local, "=", k.remote)
-	if first.kind == morphOne || first.kind == morphMany {
-		q = q.Where(intermediate.table+"."+first.morph+"_type", "=", morphNameOf(parent.model))
+	q := second.rows(intermediate, related, nil)
+	if intermediate.table == related.table {
+		// Alias the intermediate table so joining intermediate -> related on
+		// the same table avoids duplicate table names across SQL dialects,
+		// isolating any first-hop scope in a subquery against that alias.
+		if first.scope != "" {
+			mid := applyFirstMorph(db.Table(intermediate.table), intermediate.table, first, parent)
+			return q.JoinSub(first.scoped(mid, intermediate), throughAlias, throughAlias+"."+k.local, "=", k.remote)
+		}
+		q = q.Join(intermediate.table+" as "+throughAlias, throughAlias+"."+k.local, "=", k.remote)
+		return applyFirstMorph(q, throughAlias, first, parent)
 	}
 
-	return first.scoped(q, intermediate)
+	q = q.Join(intermediate.table, intermediate.table+"."+k.local, "=", k.remote)
+	return first.scoped(applyFirstMorph(q, intermediate.table, first, parent), intermediate)
+}
+
+func applyFirstMorph(q *db.Query, table string, first *relation, parent *schema) *db.Query {
+	if first.kind == morphOne || first.kind == morphMany {
+		return q.Where(table+"."+first.morph+"_type", "=", morphNameOf(parent.model))
+	}
+
+	return q
 }
 
 // readOnly panics when r, a relationship of s, is a through relationship,
