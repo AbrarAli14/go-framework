@@ -301,7 +301,7 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		create(t, conn, "dbtest_settings", func(table *db.Blueprint) {
 			table.ID()
 			table.String("name")
-			table.JSON("options")
+			table.JSON("options").Nullable()
 		})
 		settings := db.Table("dbtest_settings").On(conn)
 		err := settings.Insert(ctx,
@@ -395,6 +395,22 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"otwell"}, names(settings.Where("options->language", "=", "es").Where("options->size", "=", 4).Where("options->notifications->mentions", "=", false).WhereJSONContains("options->languages", "de"))); diff != "" {
 			t.Errorf("after Update, names differ (-want +got):\n%s", diff)
+		}
+
+		err = settings.Insert(ctx,
+			db.Values{"name": "null", "options": nil},
+			db.Values{"name": "empty", "options": "{}"},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unset := settings.WhereIn("name", []string{"null", "empty"})
+		n, err = unset.Update(ctx, db.Values{"options->theme": "dark", "options->size": 5})
+		if err != nil || n != 2 {
+			t.Fatalf("Update on null and empty matched %d (%v), want 2", n, err)
+		}
+		if diff := cmp.Diff([]string{"null", "empty"}, names(unset.Where("options->theme", "=", "dark").Where("options->size", "=", 5))); diff != "" {
+			t.Errorf("after Update on null and empty, names differ (-want +got):\n%s", diff)
 		}
 
 		if _, err := settings.Where("options->bad key", "=", 1).Count(ctx); err == nil || !strings.Contains(err.Error(), "bad key") {
