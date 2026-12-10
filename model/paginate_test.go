@@ -68,3 +68,46 @@ func TestModelQueriesCursorPaginateByQualifiedColumns(t *testing.T) {
 		}
 	})
 }
+
+func TestModelQueriesCursorPaginateByCustomPrimaryKeyColumn(t *testing.T) {
+	type customKeyPost struct {
+		ID    int64  `db:"post_id"`
+		Title string `db:"title"`
+	}
+
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "create table custom_key_posts (post_id integer primary key, title text not null)"); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []customKeyPost{{ID: 1, Title: "Alpha"}, {ID: 2, Title: "Beta"}, {ID: 3, Title: "Gamma"}} {
+			if err := model.Create(ctx, &row); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		first, err := model.Query[customKeyPost]().CursorPaginate(ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatalf("first page failed: %v", err)
+		}
+		if got := []string{first.Items()[0].Title, first.Items()[1].Title}; !cmp.Equal(got, []string{"Alpha", "Beta"}) {
+			t.Errorf("first page = %v, want [Alpha Beta]", got)
+		}
+
+		second, err := model.Query[customKeyPost]().CursorPaginate(ctx, pagination.Page{Size: 2, Cursor: first.NextCursor()})
+		if err != nil {
+			t.Fatalf("second page failed: %v", err)
+		}
+		if len(second.Items()) != 1 || second.Items()[0].Title != "Gamma" {
+			t.Errorf("second page = %+v, want [Gamma]", second.Items())
+		}
+
+		back, err := model.Query[customKeyPost]().OrderBy("title").Reorder().CursorPaginate(ctx, pagination.Page{Size: 2, Cursor: second.PreviousCursor()})
+		if err != nil {
+			t.Fatalf("previous page after Reorder failed: %v", err)
+		}
+		if len(back.Items()) != 2 || back.Items()[0].Title != "Alpha" || back.Items()[1].Title != "Beta" {
+			t.Errorf("previous page = %+v, want [Alpha Beta]", back.Items())
+		}
+	})
+}

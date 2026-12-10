@@ -1342,6 +1342,11 @@ func (q *Query) Reorder() *Query {
 	return c
 }
 
+// HasOrders reports whether the query has any ORDER BY clauses.
+func (q *Query) HasOrders() bool {
+	return len(q.orders) > 0
+}
+
 // OrderBySub sorts rows in ascending order by the scalar result of subquery
 // sub.
 func (q *Query) OrderBySub(sub *Query) *Query {
