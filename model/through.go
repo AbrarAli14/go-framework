@@ -53,7 +53,7 @@ func (r *relation) throughBase(parent, related *schema) *db.Query {
 		// the same table avoids duplicate table names across SQL dialects,
 		// isolating any first-hop scope in a subquery against that alias.
 		if first.scope != "" {
-			mid := applyFirstMorph(db.Table(intermediate.table), intermediate.table, first, parent)
+			mid := applyFirstMorph(db.Table(intermediate.table).Select(intermediate.table+".*"), intermediate.table, first, parent)
 			return q.JoinSub(first.scoped(mid, intermediate), throughAlias, throughAlias+"."+k.local, "=", k.remote)
 		}
 		q = q.Join(intermediate.table+" as "+throughAlias, throughAlias+"."+k.local, "=", k.remote)

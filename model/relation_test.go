@@ -2892,8 +2892,10 @@ type ThroughNode struct {
 	Owner               ThroughOwner  `model:"morph_to"`
 	Children            []ThroughNode `model:"has_many,foreign_key=parent_id"`
 	ActiveChildren      []ThroughNode `model:"has_many,foreign_key=parent_id,scope=OnlyActive"`
+	AcmeChildren        []ThroughNode `model:"has_many,foreign_key=parent_id,scope=InAcmeOrg"`
 	Grandchildren       []ThroughNode `model:"has_many_through,through=children.children"`
 	ActiveGrandchildren []ThroughNode `model:"has_many_through,through=active_children.children"`
+	AcmeGrandchildren   []ThroughNode `model:"has_many_through,through=acme_children.children"`
 	LatestGrandchild    *ThroughNode  `model:"has_one_through,through=children.children,of_many=latest"`
 	GrandchildrenCount  int           `model:"count"`
 	HasGrandchildren    bool          `model:"exists=grandchildren"`
@@ -2903,6 +2905,11 @@ func (ThroughNode) TableName() string { return "modeltest_through_nodes" }
 
 func (ThroughNode) OnlyActive(q *model.Builder[ThroughNode]) *model.Builder[ThroughNode] {
 	return q.Where("active", "=", true)
+}
+
+func (ThroughNode) InAcmeOrg(q *model.Builder[ThroughNode]) *model.Builder[ThroughNode] {
+	return q.Join("modeltest_through_orgs", "modeltest_through_orgs.id", "=", "modeltest_through_nodes.owner_id").
+		Where("modeltest_through_orgs.name", "=", "Acme")
 }
 
 func TestSelfReferentialThroughRelationships(t *testing.T) {
@@ -2935,7 +2942,7 @@ func TestSelfReferentialThroughRelationships(t *testing.T) {
 			//            -> 3 (MidInactive, active=false) -> 7 (HiddenLeaf, active=true)
 			{ID: rootID, OwnerType: "through_org", OwnerID: 1, Name: "Root", Active: true},
 			{ID: midActiveID, ParentID: &rootID, OwnerType: "other", OwnerID: 1, Name: "MidActive", Active: true},
-			{ID: midInactiveID, ParentID: &rootID, OwnerType: "other", OwnerID: 1, Name: "MidInactive", Active: false},
+			{ID: midInactiveID, ParentID: &rootID, OwnerType: "other", OwnerID: 2, Name: "MidInactive", Active: false},
 			// Same owner_id=1 as Root, but wrong owner_type ("other"): its child (8) must not appear on ThroughOrg 1.
 			{ID: decoyID, OwnerType: "other", OwnerID: 1, Name: "Decoy", Active: true},
 			{ID: 5, ParentID: &midActiveID, OwnerType: "other", OwnerID: 99, Name: "LeafOne", Active: true},
@@ -2952,7 +2959,7 @@ func TestSelfReferentialThroughRelationships(t *testing.T) {
 
 		// Parent == intermediate == related: eager loads, scope on first hop, of_many, count, exists.
 		nodes, err := model.Query[ThroughNode]().
-			With("grandchildren", "active_grandchildren", "latest_grandchild").
+			With("grandchildren", "active_grandchildren", "acme_grandchildren", "latest_grandchild").
 			WithCount("grandchildren").
 			WithExists("grandchildren").
 			Where("id", "=", rootID).
@@ -2969,6 +2976,9 @@ func TestSelfReferentialThroughRelationships(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"LeafOne", "LeafTwo"}, names(root.ActiveGrandchildren, nodeName)); diff != "" {
 			t.Errorf("Root.ActiveGrandchildren (scoped first hop) differ (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"LeafOne", "LeafTwo"}, names(root.AcmeGrandchildren, nodeName)); diff != "" {
+			t.Errorf("Root.AcmeGrandchildren (joined first-hop scope) differ (-want +got):\n%s", diff)
 		}
 		if root.LatestGrandchild == nil || root.LatestGrandchild.Name != "HiddenLeaf" {
 			t.Errorf("Root.LatestGrandchild = %+v, want HiddenLeaf", root.LatestGrandchild)
