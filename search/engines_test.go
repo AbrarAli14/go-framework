@@ -24,6 +24,7 @@ import (
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
+	"go.laravel.com/numeric"
 	"go.laravel.com/pagination"
 	"go.laravel.com/search"
 	"go.laravel.com/web"
@@ -474,6 +475,61 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	all := http.Sent()
 	if flush := all[len(all)-1]; flush.Method != "DELETE" || flush.URL != "http://typesense.test:8108/collections/searchtest_posts/documents?truncate=true" || len(sent(http, "DELETE /collections/searchtest_posts")) != 0 {
 		t.Errorf("flush sent %s %s, want the documents' deletion with truncate", flush.Method, flush.URL)
+	}
+}
+
+type product struct {
+	ID    int64           `json:"id"`
+	Name  string          `json:"name" search:"text"`
+	Price numeric.Decimal `json:"price" search:"filterable,sortable"`
+}
+
+func (product) TableName() string { return "searchtest_products" }
+
+func TestDecimalFieldsAreIndexedFilteredAndSortedAsNumbers(t *testing.T) {
+	cfg := sqliteConfig(t, func(t *testing.T, conn *db.DB) {
+		if err := conn.Schema().Create(t.Context(), "searchtest_products", func(table *db.Blueprint) {
+			table.ID()
+			table.String("name")
+			table.Decimal("price", 8, 2)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cfg.Search.Engine = "typesense"
+	cfg.Search.Typesense = config.Typesense{Host: "typesense.test", Port: 8108, Protocol: "http", APIKey: "xyz"}
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{product{}}})
+	var exists atomic.Bool
+	http := httpclienttest.New(client).PreventStrayRequests().Respond("*", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+		switch routeOf(req) {
+		case "POST /collections/searchtest_products/documents/import":
+			if !exists.Load() {
+				return httpclienttest.JSON(map[string]any{"message": "Not Found"}).WithStatus(404)
+			}
+			return httpclienttest.Text(`{"success":true}`)
+		case "POST /collections":
+			exists.Store(true)
+			return httpclienttest.JSON(map[string]any{}).WithStatus(201)
+		}
+		return httpclienttest.JSON(map[string]any{"found": 0, "hits": []any{}})
+	}))
+	ctx := client.Context()
+	if err := model.Create(ctx, &product{Name: "Mug", Price: numeric.MustParse("19.99")}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertJSON(t, "the collection", sent(http, "POST /collections")[0].Body, `{"name":"searchtest_products","fields":[
+		{"name":"name","type":"string","facet":false,"sort":false,"optional":false},
+		{"name":"price","type":"float","facet":true,"sort":true,"optional":false}]}`)
+	imports := sent(http, "POST /collections/searchtest_products/documents/import")
+	assertJSON(t, "the import", imports[len(imports)-1].Body, `{"id":"1","name":"Mug","price":19.99}`)
+
+	if _, err := search.Query[product]("mug").WhereLe("price", numeric.MustParse("25.50")).OrderBy("price").Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := query(sent(http, "GET /collections/searchtest_products/documents/search")[0])
+	if got["filter_by"] != "price:<=25.5" || got["sort_by"] != "price:asc" {
+		t.Errorf("searched with %v, want price:<=25.5 sorted by price:asc", got)
 	}
 }
 

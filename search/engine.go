@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/numeric"
 )
 
 // Engine stores the documents of searchable models and answers searches with
@@ -236,8 +237,9 @@ type Hits struct {
 }
 
 // value returns v as an index stores it: a time as Unix seconds, an integer
-// as an int64 or uint64, a float as a float64, a text marshaler as its text,
-// a string or a bool as itself, and a nil pointer as nil.
+// as an int64 or uint64, a float or a numeric.Decimal as a float64, a text
+// marshaler as its text, a string or a bool as itself, and a nil pointer as
+// nil.
 func value(v any) any {
 	rv := reflect.ValueOf(v)
 	for rv.IsValid() && rv.Kind() == reflect.Pointer {
@@ -252,6 +254,8 @@ func value(v any) any {
 	switch v := rv.Interface().(type) {
 	case time.Time:
 		return v.Unix()
+	case numeric.Decimal:
+		return v.Float64()
 	case encoding.TextMarshaler:
 		text, err := v.MarshalText()
 		if err != nil {
