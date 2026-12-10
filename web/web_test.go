@@ -1734,12 +1734,20 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 	if err := os.WriteFile(report, []byte("0123456789"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	tempExport := filepath.Join(dir, "export-123.tmp")
+	if err := os.WriteFile(tempExport, []byte("id,name\n1,Taylor\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	removed := make(chan struct{})
 	c := client(t, func(r *web.Request) *web.Response {
 		switch r.URL.Path {
 		case "/download":
 			return web.Download(report, "Résumé \"final\".txt")
+		case "/download-csv":
+			return web.Download(tempExport, "report.csv")
+		case "/download-typed":
+			return web.Download(tempExport, "report.csv").WithHeader("Content-Type", "application/vnd.example")
 		case "/missing":
 			return web.File(filepath.Join(dir, "nope.txt"))
 		case "/export":
@@ -1763,6 +1771,14 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 	c.Get("/download").AssertOK().
 		AssertHeader("Content-Disposition", `attachment; filename="R_sum_ _final_.txt"; filename*=UTF-8''R%C3%A9sum%C3%A9%20%22final%22.txt`).
 		AssertSee("0123456789")
+	c.Get("/download-csv").AssertOK().
+		AssertHeader("Content-Type", "text/csv; charset=utf-8").
+		AssertHeader("Content-Disposition", `attachment; filename="report.csv"`).
+		AssertSee("1,Taylor")
+	c.Get("/download-typed").AssertOK().
+		AssertHeader("Content-Type", "application/vnd.example").
+		AssertHeader("Content-Disposition", `attachment; filename="report.csv"`).
+		AssertSee("1,Taylor")
 	c.Get("/missing").AssertNotFound()
 	c.Get("/export").AssertOK().
 		AssertHeader("Content-Type", "text/csv; charset=utf-8").

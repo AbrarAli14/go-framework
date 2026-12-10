@@ -397,13 +397,13 @@ func fileResponse(path, kind, name string) *Response {
 			return &Error{Status: http.StatusNotFound, Err: err}
 		}
 
-		res.stream = func(w http.ResponseWriter, r *Request) { serveFile(w, r, path) }
+		res.stream = func(w http.ResponseWriter, r *Request) { serveFile(w, r, path, name) }
 
 		return nil
 	})
 }
 
-func serveFile(w http.ResponseWriter, r *Request, path string) {
+func serveFile(w http.ResponseWriter, r *Request, path, name string) {
 	file, err := os.Open(path)
 	if err != nil {
 		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
@@ -417,7 +417,7 @@ func serveFile(w http.ResponseWriter, r *Request, path string) {
 		return
 	}
 
-	serveContent(w, r, filepath.Base(path), info.ModTime(), file)
+	serveContent(w, r, cmp.Or(name, filepath.Base(path)), info.ModTime(), file)
 }
 
 // serveContent sends content, answering range and conditional requests.
