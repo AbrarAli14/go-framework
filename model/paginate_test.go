@@ -77,8 +77,13 @@ func TestModelQueriesCursorPaginateByCustomPrimaryKeyColumn(t *testing.T) {
 
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		if _, err := conn.Exec(ctx, "create table custom_key_posts (post_id integer primary key, title text not null)"); err != nil {
-			t.Fatal(err)
+		for _, stmt := range []string{
+			"drop table if exists custom_key_posts",
+			"create table custom_key_posts (post_id integer primary key, title text not null)",
+		} {
+			if _, err := conn.Exec(ctx, stmt); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for _, row := range []customKeyPost{{ID: 1, Title: "Alpha"}, {ID: 2, Title: "Beta"}, {ID: 3, Title: "Gamma"}} {
 			if err := model.Create(ctx, &row); err != nil {
