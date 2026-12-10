@@ -839,6 +839,10 @@ func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
 	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
 	ctx := client.Context()
 
+	if db.InTransaction(ctx) || db.InTransaction(db.Connection(ctx, "primary")) {
+		t.Fatal("db.InTransaction reported true outside a transaction under RefreshDatabase")
+	}
+
 	if err := db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": "JFK", "status": "ok"}); err != nil {
 		t.Fatal(err)
 	}
@@ -846,6 +850,12 @@ func TestRefreshDatabaseReusesTheNamedDefaultConnection(t *testing.T) {
 
 	rollback := errors.New("abort")
 	err := db.Transaction(ctx, func(txCtx context.Context) error {
+		if !db.InTransaction(txCtx) || !db.InTransaction(db.Connection(txCtx, "primary")) {
+			t.Fatal("db.InTransaction reported false inside a transaction under RefreshDatabase")
+		}
+		if db.InTransaction(db.Outside(txCtx)) {
+			t.Fatal("db.InTransaction(db.Outside(txCtx)) reported true under RefreshDatabase")
+		}
 		if err := db.Table("laraveltest_flights").Insert(db.Connection(txCtx, "primary"), db.Values{"name": "LAX", "status": "ok"}); err != nil {
 			return err
 		}

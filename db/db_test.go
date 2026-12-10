@@ -1369,11 +1369,20 @@ func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 		var committed, released, rolledBack context.Context
 		err := db.Transaction(ctx, func(ctx context.Context) error {
 			committed = ctx
+			if !db.InTransaction(ctx) || !db.From(ctx).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) inside transaction, want (true, true)", db.InTransaction(ctx), db.From(ctx).InTransaction())
+			}
 			if err := db.Transaction(ctx, func(ctx context.Context) error {
 				released = ctx
+				if !db.InTransaction(ctx) || !db.From(ctx).InTransaction() {
+					t.Errorf("InTransaction = (%t, %t) inside savepoint, want (true, true)", db.InTransaction(ctx), db.From(ctx).InTransaction())
+				}
 				return nil
 			}); err != nil {
 				return err
+			}
+			if db.InTransaction(released) || db.From(released).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) on a released savepoint, want (false, false)", db.InTransaction(released), db.From(released).InTransaction())
 			}
 			if err := count(released); !errors.Is(err, db.ErrTransactionEnded) {
 				t.Errorf("a query on a released savepoint returned %v, want ErrTransactionEnded", err)
@@ -1389,6 +1398,9 @@ func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 		})
 
 		for name, leaked := range map[string]context.Context{"committed": committed, "rolled back": rolledBack} {
+			if db.InTransaction(leaked) || db.From(leaked).InTransaction() {
+				t.Errorf("InTransaction = (%t, %t) on a %s transaction, want (false, false)", db.InTransaction(leaked), db.From(leaked).InTransaction(), name)
+			}
 			if err := count(leaked); !errors.Is(err, db.ErrTransactionEnded) {
 				t.Errorf("a query on a %s transaction returned %v, want ErrTransactionEnded", name, err)
 			}
@@ -1794,9 +1806,18 @@ func TestAfterCommitOnACommittedCopyRunsWhenItsSavepointsAreReleased(t *testing.
 		}
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		committed := tx.AsCommitted()
+		if !committed.InTransaction() {
+			t.Errorf("committed.InTransaction() = false, want true")
+		}
+		if db.InTransaction(committed.Context(ctx)) {
+			t.Errorf("db.InTransaction(committed.Context(ctx)) = true, want false")
+		}
 
 		ran := 0
-		count := func(context.Context) error {
+		count := func(ctx context.Context) error {
+			if db.InTransaction(ctx) {
+				t.Errorf("db.InTransaction = true inside AfterCommit callback, want false")
+			}
 			ran++
 			return nil
 		}
@@ -1804,6 +1825,12 @@ func TestAfterCommitOnACommittedCopyRunsWhenItsSavepointsAreReleased(t *testing.
 			t.Errorf("AfterCommit on the copy ran %d times (%v), want once at once", ran, err)
 		}
 		err = db.Transaction(committed.Context(ctx), func(ctx context.Context) error {
+			if !db.InTransaction(ctx) {
+				t.Errorf("db.InTransaction = false inside savepoint of committed copy, want true")
+			}
+			if db.InTransaction(db.Outside(ctx)) {
+				t.Errorf("db.InTransaction(db.Outside(ctx)) = true inside savepoint of committed copy, want false")
+			}
 			if err := db.AfterCommit(ctx, count); err != nil {
 				return err
 			}

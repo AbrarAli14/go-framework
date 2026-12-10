@@ -289,10 +289,10 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	rollback := errors.New("abort")
 	err = db.Transaction(ctx, func(txCtx context.Context) error {
 		named := db.Connection(txCtx, "main")
-		if !db.From(named).InTransaction() {
+		if !db.InTransaction(named) || !db.From(named).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "main") did not join the default transaction`)
 		}
-		if db.From(db.Connection(txCtx, "audit")).InTransaction() {
+		if db.InTransaction(db.Connection(txCtx, "audit")) || db.From(db.Connection(txCtx, "audit")).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "audit") joined the default connection's transaction`)
 		}
 		if _, err := db.Exec(named, "insert into marker (name) values (?)", "rolled-back"); err != nil {
@@ -308,7 +308,7 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	}
 
 	err = db.Transaction(db.Connection(ctx, "audit"), func(txCtx context.Context) error {
-		if !db.From(db.Connection(txCtx, "audit")).InTransaction() {
+		if !db.InTransaction(db.Connection(txCtx, "audit")) || !db.From(db.Connection(txCtx, "audit")).InTransaction() {
 			t.Fatal(`db.Connection(txCtx, "audit") did not keep the active audit transaction`)
 		}
 		return nil

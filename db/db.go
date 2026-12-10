@@ -457,7 +457,7 @@ func (d *DB) Pool() *sql.DB {
 // InTransaction reports whether d represents an active transaction or
 // savepoint.
 func (d *DB) InTransaction() bool {
-	return d.tx != nil
+	return d.tx != nil && !d.tx.ended.Load()
 }
 
 // Exec runs a SQL statement with ? placeholders, expanding any [Expr] arguments

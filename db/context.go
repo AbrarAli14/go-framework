@@ -54,7 +54,7 @@ func inside(ctx context.Context) *DB {
 func InTransaction(ctx context.Context) bool {
 	conn := inside(ctx)
 
-	return conn != nil && conn.InTransaction()
+	return conn != nil && conn.InTransaction() && conn.tx.frame != nil
 }
 
 // Context returns a copy of ctx bound to d so top-level helpers and models run
