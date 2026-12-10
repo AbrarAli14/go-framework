@@ -118,10 +118,10 @@ func TestFakeNumbersTimesAndAddressesStayInTheirRanges(t *testing.T) {
 		t.Error("Decimal(1, 999, 2) never returned a price with cents")
 	}
 
-	// 01KDVDNA3V is 2026-01-01T00:00:00.123Z in Crockford's base32.
+	// 01kdvdna3v is 2026-01-01T00:00:00.123Z in Crockford's base32.
 	first, second := fake.ULID(), fake.ULID()
-	if len(first) != 26 || !strings.HasPrefix(first, "01KDVDNA3V") || strings.Trim(first, "0123456789ABCDEFGHJKMNPQRSTVWXYZ") != "" || first == second {
-		t.Errorf("ULID returned %q and %q, want two ULIDs of the faker's time", first, second)
+	if len(first) != 26 || !strings.HasPrefix(first, "01kdvdna3v") || strings.Trim(first, "0123456789abcdefghjkmnpqrstvwxyz") != "" || first == second {
+		t.Errorf("ULID returned %q and %q, want two lowercase ULIDs of the faker's time", first, second)
 	}
 }
 

@@ -81,13 +81,13 @@ func formatUUID(b [16]byte) string {
 }
 
 // crockford is the base-32 alphabet used by ULIDs, omitting I, L, O, and U.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
-// ULID generates a 26-character Universally Unique Lexicographically Sortable
-// Identifier such as "01ARZ3NDEKTSV4RRFFQ69G5FAV", combining the current Unix
-// timestamp in milliseconds with random bits. Values sort chronologically as
-// both text and bytes; values created within the same millisecond sort in
-// random order.
+// ULID generates a 26-character lowercase Universally Unique Lexicographically
+// Sortable Identifier such as "01arz3ndektsv4rrffq69g5fav", combining the
+// current Unix timestamp in milliseconds with random bits. Values sort
+// chronologically as both text and bytes; values created within the same
+// millisecond sort in random order.
 func ULID() string {
 	var b [16]byte
 	putMilliseconds(b[:6])

@@ -511,8 +511,8 @@ func (f *Faker) UUID() string {
 	})
 }
 
-// ULID returns a random ULID stamped with [Faker.Now], such as
-// "01JD4V9Q8Y6X0F3W2K7RNC5MZB".
+// ULID returns a random lowercase ULID stamped with [Faker.Now], such as
+// "01jd4v9q8y6x0f3w2k7rnc5mzb".
 func (f *Faker) ULID() string {
 	ms := uint64(f.Now().UnixMilli())
 
@@ -531,7 +531,7 @@ func (f *Faker) ULID() string {
 
 // crockford is the alphabet of Crockford's base32, which a ULID is written
 // in.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
 const alphanumerics = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 

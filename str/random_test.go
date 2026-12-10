@@ -72,12 +72,12 @@ func TestULID(t *testing.T) {
 	before := time.Now().UnixMilli()
 	id := str.ULID()
 
-	if !regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`).MatchString(id) {
-		t.Fatalf("ULID() = %q, want 26 characters of Crockford's base 32", id)
+	if !regexp.MustCompile(`^[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(id) {
+		t.Fatalf("ULID() = %q, want 26 lowercase characters of Crockford's base 32", id)
 	}
 	var ms int64
 	for _, c := range id[:10] {
-		ms = ms<<5 | int64(strings.IndexRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c))
+		ms = ms<<5 | int64(strings.IndexRune("0123456789abcdefghjkmnpqrstvwxyz", c))
 	}
 	if ms < before || ms > time.Now().UnixMilli() {
 		t.Errorf("ULID %q holds %d ms, want the time it was made, %d", id, ms, before)
