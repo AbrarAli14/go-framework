@@ -2051,12 +2051,13 @@ func TestModelsKeepWorkingAfterAColumnIsAdded(t *testing.T) {
 type PostStatus string
 
 type NullablePost struct {
-	ID     int64
-	Title  string
-	Slug   string
-	Body   *string
-	Votes  *int64
-	Status *PostStatus
+	ID          int64
+	Title       string
+	Slug        string
+	Body        *string
+	Votes       *int64
+	Status      *PostStatus
+	PublishedAt *time.Time
 }
 
 func (NullablePost) TableName() string { return "modeltest_posts" }
@@ -2081,6 +2082,25 @@ func TestConvertibleValuesFillPointerFields(t *testing.T) {
 		queries, err := capture(func() error { return model.Update(ctx, &post, values) })
 		if err != nil || len(queries) != 0 {
 			t.Errorf("an update to the values the post holds ran %v, %v, want no queries", queries, err)
+		}
+	})
+}
+
+func TestNilTimePointerIsUnchangedOnUpdate(t *testing.T) {
+	eachWithListener(t, func(t *testing.T, conn *db.DB, capture func(fn func() error) ([]string, error)) {
+		ctx := conn.Context(t.Context())
+		var votes int64 = 1
+		status := PostStatus("draft")
+		post := NullablePost{Title: "Draft", Slug: "nil-time-draft", Votes: &votes, Status: &status}
+		if err := model.Create(ctx, &post); err != nil {
+			t.Fatal(err)
+		}
+
+		queries, err := capture(func() error {
+			return model.Update(ctx, &post, db.Values{"published_at": (*time.Time)(nil)})
+		})
+		if err != nil || len(queries) != 0 {
+			t.Errorf("updating a nil *time.Time with nil ran %v, %v, want no queries", queries, err)
 		}
 	})
 }

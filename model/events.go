@@ -98,7 +98,10 @@ func holds(field reflect.Value, value any) bool {
 	}
 	if a, ok := current.(*time.Time); ok {
 		b := next.(*time.Time)
-		return a != nil && b != nil && a.Equal(*b)
+		if a == nil || b == nil {
+			return a == b
+		}
+		return a.Equal(*b)
 	}
 
 	return reflect.DeepEqual(current, next)
