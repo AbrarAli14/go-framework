@@ -1159,6 +1159,77 @@ func TestCountReadsNoColumnsItDoesntNeed(t *testing.T) {
 	})
 }
 
+func TestAggregatesDropOrdersWithoutLimitOrOffset(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+
+		if count, err := posts.GroupBy("user_id").OrderByDesc("votes").Count(ctx); err != nil || count != 1 {
+			t.Errorf("Count of an ordered grouped query = %d (%v), want 1", count, err)
+		}
+		if count, err := posts.GroupBy("user_id").Having("count(*)", ">", 1).OrderByDesc("votes").Count(ctx); err != nil || count != 1 {
+			t.Errorf("Count of an ordered having query = %d (%v), want 1", count, err)
+		}
+		if count, err := posts.Select("user_id").Distinct().OrderByDesc("votes").Count(ctx); err != nil || count != 1 {
+			t.Errorf("Count of an ordered distinct query = %d (%v), want 1", count, err)
+		}
+		if sum, err := posts.Select("user_id", "votes").Distinct().OrderByDesc("id").Sum[int64](ctx, "votes"); err != nil || sum != 611 {
+			t.Errorf("Sum of an ordered distinct query = %d (%v), want 611", sum, err)
+		}
+		if count, err := posts.GroupBy("user_id").OrderBy("user_id").Limit(1).Count(ctx); err != nil || count != 1 {
+			t.Errorf("Count of a limited ordered grouped query = %d (%v), want 1", count, err)
+		}
+	})
+
+	var queries []string
+	conn, err := db.Open(db.Config{
+		URL: "sqlite::memory:",
+		Listener: func(_ context.Context, q db.ExecutedQuery) {
+			queries = append(queries, strings.ToLower(q.SQL))
+		},
+	}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	ctx := conn.Context(t.Context())
+	if _, err := conn.ExecContext(ctx, "create table items (id integer primary key, user_id integer, votes integer)"); err != nil {
+		t.Fatal(err)
+	}
+	items := db.Table("items").On(conn)
+	queries = nil
+
+	if _, err := items.GroupBy("user_id").OrderByDesc("votes").Count(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Select("user_id").Distinct().OrderByDesc("votes").Count(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.GroupBy("user_id").OrderBy("user_id").Limit(1).Count(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.GroupBy("user_id").OrderBy("user_id").Offset(1).Count(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(queries) != 4 {
+		t.Fatalf("captured %d queries, want 4: %v", len(queries), queries)
+	}
+	if strings.Contains(queries[0], "order by") {
+		t.Errorf("grouped aggregate without limit/offset kept order by: %s", queries[0])
+	}
+	if strings.Contains(queries[1], "order by") {
+		t.Errorf("distinct aggregate without limit/offset kept order by: %s", queries[1])
+	}
+	if !strings.Contains(queries[2], "order by") {
+		t.Errorf("grouped aggregate with limit dropped order by: %s", queries[2])
+	}
+	if !strings.Contains(queries[3], "order by") {
+		t.Errorf("grouped aggregate with offset dropped order by: %s", queries[3])
+	}
+}
+
 func TestAggregatesOfASubqueryNameColumnsWithATable(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

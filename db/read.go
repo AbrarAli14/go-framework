@@ -855,7 +855,9 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	var outer string
 	switch {
 	case len(q.groups) > 0 || len(q.havings) > 0 || q.distinct || q.hasLimit || q.offset > 0 || len(q.unions) > 0:
-		c.orders = q.orders
+		if q.hasLimit || q.offset > 0 {
+			c.orders = q.orders
+		}
 		var err error
 		if outer, err = c.derivedAggregate(ctx, conn, format, column); err != nil {
 			return err
